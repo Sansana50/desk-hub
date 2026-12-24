@@ -1,0 +1,707 @@
+<!-- =========================================================================
+     桌面整合中心 · Desk Hub 主页面 (public/index.html)
+     结构说明（零依赖、零构建）：
+       - public/style.css           主样式表（全画面 rem 等比例缩放 + 竖屏适配）
+       - public/highlight-card.css  开源公版高亮通知卡片动效样式
+       - public/local-theme.css     可选本机私有皮肤覆盖（已加入 .gitignore，不上传 Git）
+       - public/app.js              业务交互、等比例缩放、双语国际化与 ?demo=1 演示模式
+     ========================================================================= -->
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="theme-color" content="#070c17" />
+  <meta name="color-scheme" content="dark" />
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+  <title>桌面整合中心 · Desk Hub</title>
+  <link rel="stylesheet" href="./style.css" />
+  <link rel="stylesheet" href="./highlight-card.css" />
+  <script>
+    // 首帧渲染前立即计算等比例根字号，避免闪跳；非静态演示环境自动加载本地私有皮肤 local-theme.css
+    (function () {
+      function bootScale() {
+        var vw = window.innerWidth || 960;
+        var vh = window.innerHeight || 600;
+        var portrait = (vw / Math.max(1, vh)) < 1.05;
+        var raw = portrait ? Math.min(vw / 430, vh / 760) : Math.min(vw / 960, vh / 600);
+        var clamped = portrait ? Math.max(0.55, Math.min(2.8, raw)) : Math.max(0.45, Math.min(3.6, raw));
+        var mul = parseFloat(localStorage.getItem('deskHub_uiScaleMul') || '1');
+        if (!isFinite(mul) || mul < 0.8 || mul > 1.25) mul = 1;
+        var s = clamped * mul;
+        document.documentElement.style.fontSize = (16 * s).toFixed(3) + 'px';
+        document.documentElement.style.setProperty('--ui-scale', s.toFixed(4));
+      }
+      bootScale();
+      var urlTheme = (location.search.match(/[?&]theme=(ocean|oled|amber|aurora|cyber)/i) || [])[1];
+      var savedTheme = urlTheme || localStorage.getItem('deskHub_theme') || 'ocean';
+      document.addEventListener('DOMContentLoaded', function () {
+        document.body.setAttribute('data-theme', savedTheme);
+      });
+      var isStatic = location.protocol === 'file:' || /\.github\.io$/i.test(location.hostname) || /[?&]demo=(1|true)/i.test(location.search);
+      if (!isStatic) {
+        var lk = document.createElement('link');
+        lk.rel = 'stylesheet';
+        lk.href = './local-theme.css';
+        document.head.appendChild(lk);
+      }
+    })();
+  </script>
+</head>
+<body>
+  <div class="bg-orb a"></div>
+  <div class="bg-orb b"></div>
+
+  <div class="stage-wrap">
+    <div class="desk-shell" id="appStage">
+      <!-- 顶部立体玻璃状态栏 -->
+      <header class="topbar">
+        <div class="top-left">
+          <div class="brand">
+            <span class="brand-dot" id="connDot"></span>
+            <span id="brandTitle">桌面整合中心</span>
+          </div>
+          <button class="demo-pill" id="demoPill" onclick="triggerDemoNotification()" title="演示模式：点击触发示例通知横幅">✨ DEMO</button>
+          <button class="ts-pill-btn" id="btnTsPill" onclick="openModal('modalDevices')" data-i18n-title="tsTooltip" title="查看 Tailscale 设备网">
+            <span class="ts-dots" id="tsMiniDots">
+              <span class="ts-mini-dot"></span><span class="ts-mini-dot"></span><span class="ts-mini-dot"></span><span class="ts-mini-dot"></span>
+            </span>
+            <span id="tsBriefTxt">设备 --/--</span>
+          </button>
+        </div>
+
+        <div class="top-mid" id="topMidBar">
+          <span class="svc-chip" id="pillSd"><span class="d"></span><span data-i18n="svcSpacedesk">副屏</span></span>
+          <span class="svc-chip" id="pillSun"><span class="d"></span>Sunshine</span>
+          <span class="svc-chip" id="pillRdp"><span class="d"></span>RDP</span>
+        </div>
+
+        <div class="top-actions">
+          <button class="icon-btn notify-trigger" id="btnNotifyDrawer" onclick="openDrawer('notify')" data-i18n-title="tipNotify" title="打开通知二级菜单">
+            <span class="unread-dot"></span>
+            <span>🔔<span class="btn-lbl" data-i18n="btnNotify"> 通知</span></span>
+            <span class="unread-badge" id="unreadBadge">0</span>
+          </button>
+          <button class="icon-btn" id="btnCtrlDrawer" onclick="openDrawer('ctrl')" data-i18n-title="tipCtrl" title="打开快捷控台与番茄专注">
+            <span>🎛️<span class="btn-lbl" data-i18n="btnCtrl"> 控台</span></span>
+            <span class="pomo-live-tag" id="pomoLiveTag">25:00</span>
+          </button>
+          <button class="icon-btn" id="btnImmersive" onclick="toggleImmersive()" data-i18n-title="tipImmersive" title="切换极简大时钟 / 听歌沉浸模式">
+            <span>🎵<span class="btn-lbl" data-i18n="btnMusic"> 沉浸</span></span>
+          </button>
+          <button class="icon-btn portrait-hide" onclick="enterStandby()" data-i18n-title="tipStandby" title="立即进入防残影屏保">
+            <span>🕰<span class="btn-lbl" data-i18n="btnStandby"> 屏保</span></span>
+          </button>
+          <button class="icon-btn portrait-hide" id="btnSound" onclick="toggleSound()">🔕</button>
+          <button class="icon-btn" id="btnNight" onclick="toggleNight()">🌙</button>
+          <button class="icon-btn" onclick="openSettingsModal()">⚙️</button>
+          <button class="icon-btn portrait-hide" onclick="toggleFs()">⛶</button>
+        </div>
+      </header>
+
+      <!-- 正中央悬浮立体主视觉：极简大时钟 ↔ 听歌沉浸大封面 一键切换 -->
+      <main class="hero-stage" id="heroStage">
+        <div class="hero-music-bg" id="hmBg"></div>
+
+        <div class="hero-clock-view">
+          <div class="hero-date-sub">
+            <span id="clockDate">--</span>
+            <span class="clock-lunar" id="clockLunar"></span>
+            <span class="hero-greet-dot" id="greetTxt">在线</span>
+          </div>
+
+          <div class="hero-clock-row">
+            <span class="clock-hm" id="clockHM">--:--</span>
+            <span class="clock-s" id="clockS">00</span>
+            <span class="clock-ampm" id="clockAmPm"></span>
+          </div>
+
+          <div class="hero-weather-sub" onclick="openSettingsModal('weather')" data-i18n-title="tipWeather" title="点击切换天气城市">
+            <span class="w-icon-inline" id="wIcon">⛅</span>
+            <span class="w-temp-inline" id="wTemp">--°</span>
+            <span id="wCond" data-i18n="weatherLoading">获取天气中</span>
+            <span class="hw-sep">·</span>
+            <span class="w-city-inline" id="wCity" data-i18n="autoLocate">自动定位</span>
+            <span class="hw-sep">·</span>
+            <span class="w-detail-inline" id="wDetail">--</span>
+          </div>
+
+          <div class="offline-pill" id="offlinePill" data-i18n="hostOfflineMsg">💤 主机已休眠或离线 · 自动重连中…</div>
+        </div>
+
+        <div class="hero-music-view">
+          <div class="hm-top-pill" onclick="toggleImmersive()" data-i18n-title="tipBackClock" title="点此切回极简大时钟">
+            <span class="hm-time-txt" id="hmTime">--:--</span>
+            <span class="hw-sep">·</span>
+            <span id="hmDate">--</span>
+            <span class="hw-sep">·</span>
+            <span id="hmWeather">⛅ --°</span>
+          </div>
+
+          <div class="hm-showcase">
+            <div class="hm-cover-box" id="hmCoverBox">
+              <img class="hm-cover-img" id="hmCoverImg" alt="Album Cover" />
+              <span class="hm-cover-ph" id="hmCoverPh">🎵</span>
+            </div>
+            <div class="hm-meta">
+              <div class="hm-source-pill" id="hmSource" data-i18n="mediaWaiting">🎵 等待音乐播放</div>
+              <div class="hm-title" id="hmTitle" data-i18n="mediaNone">当前未播放媒体</div>
+              <div class="hm-artist" id="hmArtist" data-i18n="mediaHint">主机打开播放器后自动同步封面与进度</div>
+              <div class="hm-album" id="hmAlbum"></div>
+              <div class="hm-prog-wrap">
+                <div class="np-prog-track"><div class="np-prog-fill" id="hmProgFill"></div></div>
+                <div class="hm-prog-times">
+                  <span id="hmPos">00:00</span>
+                  <span id="hmEnd">00:00</span>
+                </div>
+              </div>
+              <div class="hm-ctrls">
+                <button class="m-btn" onclick="doAction('media-prev')"><span class="ico">⏮</span></button>
+                <button class="m-btn primary" onclick="doAction('media-playpause')"><span class="ico" id="hmPlayIco">▶</span></button>
+                <button class="m-btn" onclick="doAction('media-next')"><span class="ico">⏭</span></button>
+                <button class="m-btn" onclick="doAction('vol-down')"><span class="ico">🔉</span></button>
+                <button class="m-btn" onclick="doAction('vol-mute')"><span class="ico">🔇</span></button>
+                <button class="m-btn" onclick="doAction('vol-up')"><span class="ico">🔊</span></button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </main>
+
+      <!-- 底部单排悬浮座舱：唱片盒封面播放器 + 4 格立体硬件仪表 -->
+      <section class="dock-single-row">
+        <div class="glass-card np-card">
+          <div class="np-ambient" id="npAmbient"></div>
+          <div class="np-row">
+            <button class="np-cover-btn" id="npCoverBtn" onclick="openModal('modalMedia')" data-i18n-title="tipMediaDetail" title="点击查看大图与歌曲详情">
+              <img class="np-cover-img" id="npCoverImg" alt="Cover" />
+              <span class="np-cover-ph" id="npCoverPh">🎵</span>
+            </button>
+            <div class="np-info" onclick="openModal('modalMedia')">
+              <div class="np-title" id="npTitle" data-i18n="mediaNoneShort">未在播放媒体</div>
+              <div class="np-sub-row">
+                <span class="np-artist" id="npArtist" data-i18n="mediaSubHint">播放音乐或视频时自动显示封面</span>
+                <span class="np-time" id="npTime"></span>
+              </div>
+              <div class="np-prog-track"><div class="np-prog-fill" id="npProgFill"></div></div>
+            </div>
+            <div class="np-ctrls">
+              <button class="m-btn" onclick="doAction('media-prev')"><span class="ico">⏮</span></button>
+              <button class="m-btn primary" id="npPlayBtn" onclick="doAction('media-playpause')"><span class="ico" id="npPlayIco">▶</span></button>
+              <button class="m-btn" onclick="doAction('media-next')"><span class="ico">⏭</span></button>
+              <button class="m-btn vol-btn" onclick="doAction('vol-down')"><span class="ico">🔉</span></button>
+              <button class="m-btn vol-btn" onclick="doAction('vol-mute')"><span class="ico">🔇</span></button>
+              <button class="m-btn vol-btn" onclick="doAction('vol-up')"><span class="ico">🔊</span></button>
+            </div>
+          </div>
+        </div>
+
+        <div class="hw-strip" onclick="openModal('modalHardware')">
+          <div class="hw-tile" id="tileCpu">
+            <div class="hw-top">
+              <span class="hw-k">CPU</span>
+              <span class="hw-v" id="cpuVal">--%</span>
+            </div>
+            <div class="bar-track"><div class="bar-fill" id="cpuBar" style="width:0%"></div></div>
+            <div class="hw-sub" id="cpuSub">Processor</div>
+          </div>
+
+          <div class="hw-tile" id="tileGpu">
+            <div class="hw-top">
+              <span class="hw-k" id="gpuLabel">GPU</span>
+              <span class="hw-v" id="gpuTemp">--°</span>
+            </div>
+            <div class="bar-track"><div class="bar-fill gpu" id="gpuBar" style="width:0%"></div></div>
+            <div class="hw-sub" id="gpuSub">--</div>
+          </div>
+
+          <div class="hw-tile" id="tileRam">
+            <div class="hw-top">
+              <span class="hw-k" data-i18n="ramLabel">内存</span>
+              <span class="hw-v" id="ramVal">--%</span>
+            </div>
+            <div class="bar-track"><div class="bar-fill ram" id="ramBar" style="width:0%"></div></div>
+            <div class="hw-sub" id="ramSub">-- / --G</div>
+          </div>
+
+          <div class="hw-tile" id="tileDisk">
+            <div class="hw-top">
+              <span class="hw-k" id="diskLabel">C 盘</span>
+              <span class="hw-v" id="diskVal">--G</span>
+            </div>
+            <div class="bar-track"><div class="bar-fill" id="diskBar" style="width:0%"></div></div>
+            <div class="hw-sub" id="diskSub">--</div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <!-- 二级菜单：右侧滑出抽屉（通知 / 控台 / 剪贴板 三合一） -->
+  <div class="drawer-backdrop" id="drawerBackdrop" onclick="closeDrawer()"></div>
+  <aside class="hub-drawer" id="hubDrawer">
+    <div class="tab-bar">
+      <div class="tab-group">
+        <button class="tab-btn active" id="tabNotifyBtn" onclick="switchTab('notify')">🔔 <span data-i18n="tabNotify">通知</span> <span class="tab-cnt" id="notifyCnt">0</span></button>
+        <button class="tab-btn" id="tabCtrlBtn" onclick="switchTab('ctrl')">🎛️ <span data-i18n="tabCtrl">控台</span></button>
+        <button class="tab-btn" id="tabClipBtn" onclick="switchTab('clip')">📋 <span data-i18n="tabClip">剪贴板</span></button>
+      </div>
+      <div style="display:flex;gap:0.3125rem;align-items:center;">
+        <button class="mini-btn" id="refreshNotifyBtn" onclick="doAction('refresh-all'); fetchNotifications();">↻</button>
+        <button class="mini-btn" id="clearNotifyBtn" onclick="clearNotifications()" data-i18n="btnClear">清空</button>
+        <button class="modal-close" onclick="closeDrawer()">✕</button>
+      </div>
+    </div>
+
+    <div class="tab-pane active" id="paneNotify">
+      <div class="notify-list" id="notifyList">
+        <div class="n-empty" data-i18n="notifyLoading">加载实时通知中...</div>
+      </div>
+    </div>
+
+    <div class="tab-pane" id="paneCtrl">
+      <div class="ctrl-pane-wrap">
+        <div>
+          <div class="ctrl-section-title" data-i18n="ctrlHostTitle">主机快捷操作</div>
+          <div class="quick-grid-2x2">
+            <button class="q-btn" id="btnSpacedesk" onclick="doAction('spacedesk-toggle')">
+              <span class="qt" data-i18n="qSpacedesk">🖥 副屏服务</span>
+              <span class="qs" id="sdSub">--</span>
+            </button>
+            <button class="q-btn" onclick="doAction('display-off')">
+              <span class="qt" data-i18n="qDisplayOff">🌙 主机息屏</span>
+              <span class="qs" data-i18n="qDisplayOffSub">动键鼠即亮</span>
+            </button>
+            <button class="q-btn" id="btnSunshine" onclick="openSunshine()">
+              <span class="qt">🎮 Sunshine</span>
+              <span class="qs" data-i18n="qSunshineSub">串流控制台</span>
+            </button>
+            <button class="q-btn" onclick="confirmLock()">
+              <span class="qt" data-i18n="qLock">🔒 锁定主机</span>
+              <span class="qs" data-i18n="qLockSub">双击防误触</span>
+            </button>
+            <button class="q-btn" id="btnDemoNotifyCtrl" style="display:none;grid-column:1/-1;" onclick="triggerDemoNotification()">
+              <span class="qt" data-i18n="qDemoAlert">✨ 触发示例通知弹窗</span>
+              <span class="qs" data-i18n="qDemoAlertSub">体验流光卡片顶部横幅、验证码提取与上滑关闭</span>
+            </button>
+          </div>
+        </div>
+
+        <div id="customActionsSection">
+          <div class="ctrl-head-row">
+            <div class="ctrl-section-title" data-i18n="customMacroSection">⚡ 自定义快捷宏 (Stream Deck)</div>
+            <button class="mini-btn" onclick="closeDrawer(); openSettingsModal('ui');" data-i18n="btnManageMacros">⚙️ 管理</button>
+          </div>
+          <div class="quick-grid-2x2" id="customActionGrid"></div>
+        </div>
+
+        <div>
+          <div class="ctrl-section-title" data-i18n="pomoSection">番茄专注计时器</div>
+          <div class="pomo-card">
+            <div class="pomo-top-row">
+              <span style="font-size:0.84375rem;color:#cbd5e1;font-weight:600;" data-i18n="pomoLabel">🍅 专注倒计时</span>
+              <span class="pomo-clock-big" id="pomoTime">25:00</span>
+            </div>
+            <div class="pomo-track"><div class="pomo-fill" id="pomoFill"></div></div>
+            <div class="pomo-ctrl-row">
+              <div class="pomo-presets">
+                <button class="mini-btn" onclick="setPomoPreset(15)">15m</button>
+                <button class="mini-btn" onclick="setPomoPreset(25)">25m</button>
+                <button class="mini-btn" onclick="setPomoPreset(45)">45m</button>
+              </div>
+              <div class="pomo-actions">
+                <button class="mini-btn accent" id="pomoToggle" onclick="togglePomo()" data-i18n="pomoStart">开始</button>
+                <button class="mini-btn" onclick="resetPomo()" data-i18n="pomoReset">重置</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="tab-pane" id="paneClip">
+      <textarea class="sync-area" id="syncBox" data-i18n-placeholder="clipPlaceholder" placeholder="在这里输入文字，点「推到主机」直接写入电脑剪贴板，或点「拉取主机」把电脑复制的内容传到平板..."></textarea>
+      <div class="sync-btns">
+        <button class="sync-btn accent" onclick="pullClipboard()" data-i18n="btnPullClip">⬇ 拉取主机</button>
+        <button class="sync-btn accent" onclick="pushClipboard()" data-i18n="btnPushClip">⬆ 推到主机</button>
+        <button class="sync-btn" onclick="saveNote()" data-i18n="btnSaveNote">💾 存便签</button>
+      </div>
+    </div>
+  </aside>
+
+  <!-- 防残影极简漂移大时钟屏保 -->
+  <div class="standby-overlay" id="standbyOverlay" onclick="exitStandby(event)">
+    <div class="sb-stage" id="sbStage">
+      <div class="sb-date" id="sbDate">--</div>
+      <div class="sb-time-row">
+        <span class="sb-hm" id="sbHM">--:--</span>
+        <span class="sb-s" id="sbS">00</span>
+      </div>
+      <div class="sb-weather" id="sbWeather">⛅ --°</div>
+      <div class="sb-pill" id="sbPill">
+        <img class="sb-cover" id="sbCoverImg" alt="" />
+        <span class="sb-pill-txt" id="sbPillTxt">--</span>
+      </div>
+      <div class="sb-hint" data-i18n="sbHint">防残影漂移护屏中 · 轻点唤醒</div>
+    </div>
+  </div>
+
+  <!-- 弹窗 1：Tailscale 设备网详情 -->
+  <div class="modal-backdrop" id="modalDevices" onclick="closeModalOnBg(event, 'modalDevices')">
+    <div class="modal-box">
+      <div class="modal-head">
+        <span class="modal-title" data-i18n="modalDevicesTitle">🌐 Tailscale 设备网</span>
+        <button class="modal-close" onclick="closeModal('modalDevices')">✕</button>
+      </div>
+      <div class="dev-list" id="devListModal"></div>
+    </div>
+  </div>
+
+  <!-- 弹窗 2：主机硬件详情 -->
+  <div class="modal-backdrop" id="modalHardware" onclick="closeModalOnBg(event, 'modalHardware')">
+    <div class="modal-box">
+      <div class="modal-head">
+        <span class="modal-title" data-i18n="modalHwTitle">📊 主机硬件详情</span>
+        <button class="modal-close" onclick="closeModal('modalHardware')">✕</button>
+      </div>
+      <div class="detail-block">
+        <div class="detail-row">
+          <strong id="detCpuName">CPU</strong>
+          <span id="detCpuVal" style="color:var(--cyan);font-weight:700;">--%</span>
+        </div>
+        <div class="bar-track"><div class="bar-fill" id="detCpuBar" style="width:0%"></div></div>
+        <svg class="spark-big" viewBox="0 0 280 34" preserveAspectRatio="none">
+          <polyline id="detCpuLine" fill="none" stroke="#38bdf8" stroke-width="2" points="0,34 280,34"/>
+        </svg>
+      </div>
+      <div class="detail-block">
+        <div class="detail-row">
+          <strong id="detGpuName">GPU</strong>
+          <span id="detGpuVal" style="color:var(--green);font-weight:700;">--</span>
+        </div>
+        <div class="bar-track"><div class="bar-fill gpu" id="detGpuBar" style="width:0%"></div></div>
+        <div style="margin-top:0.375rem;font-size:0.75rem;color:var(--muted);display:flex;justify-content:space-between;gap:0.5rem;flex-wrap:wrap;" id="detGpuMeta">
+          <span>--</span>
+        </div>
+      </div>
+      <div class="detail-block">
+        <div class="detail-row">
+          <strong data-i18n="detRamTitle">系统内存 (RAM)</strong>
+          <span id="detRamVal" style="color:var(--indigo);font-weight:700;">--</span>
+        </div>
+        <div class="bar-track"><div class="bar-fill ram" id="detRamBar" style="width:0%"></div></div>
+      </div>
+      <div class="detail-block">
+        <div class="detail-row">
+          <strong data-i18n="detNetTitle">🌐 实时网络吞吐</strong>
+          <span id="detNetVal" style="color:var(--cyan);font-weight:700;">↓ 0 KB/s · ↑ 0 KB/s</span>
+        </div>
+        <svg class="spark-big" viewBox="0 0 280 34" preserveAspectRatio="none">
+          <polyline id="detNetLine" fill="none" stroke="#34d399" stroke-width="2" points="0,34 280,34"/>
+        </svg>
+      </div>
+      <div class="detail-block">
+        <div class="detail-row"><strong data-i18n="detDiskTitle">本地磁盘空间</strong><span id="detUptime" style="font-size:0.71875rem;color:var(--muted);">--</span></div>
+        <div id="detDiskList" style="display:flex;flex-direction:column;gap:0.4375rem;font-size:0.75rem;"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 弹窗 3：统一设置中心（护屏 / 界面 / 通知 / 连接） -->
+  <div class="modal-backdrop" id="modalSettings" onclick="closeModalOnBg(event, 'modalSettings')">
+    <div class="modal-box wide">
+      <div class="modal-head">
+        <span class="modal-title" data-i18n="modalSetTitle">⚙️ Desk Hub 设置中心</span>
+        <button class="modal-close" onclick="closeModal('modalSettings')">✕</button>
+      </div>
+
+      <div class="set-tabs">
+        <button class="set-tab active" id="setTabWeather" onclick="switchSettingsTab('weather')" data-i18n="setTabWeather">🌤️ 护屏天气</button>
+        <button class="set-tab" id="setTabUi" onclick="switchSettingsTab('ui')" data-i18n="setTabUi">🎛️ 界面监控</button>
+        <button class="set-tab" id="setTabRule" onclick="switchSettingsTab('rule')" data-i18n="setTabRule">✨ 通知安全</button>
+        <button class="set-tab" id="setTabConnect" onclick="switchSettingsTab('connect')" data-i18n="setTabConnect">📱 扫码连接</button>
+      </div>
+
+      <!-- 分页 1：天气与护屏 -->
+      <div class="set-pane active" id="setPaneWeather">
+        <div class="setting-row" style="flex-direction:column;align-items:stretch;">
+          <div class="setting-title" data-i18n="setWeatherCity">🌤️ 天气所在城市</div>
+          <div class="setting-desc" id="curWeatherDesc">--</div>
+          <div class="city-form">
+            <input class="city-input" id="cityInput" type="text" data-i18n-placeholder="cityPlaceholder" placeholder="输入城市名（如 北京、上海、Tokyo）" />
+            <button class="mini-btn accent" onclick="applyCustomCity()" data-i18n="btnSwitch">切换</button>
+          </div>
+          <div class="city-chips" id="quickCityChips"></div>
+        </div>
+
+        <div class="setting-row">
+          <div>
+            <div class="setting-title" data-i18n="setAutoSb">🛡️ 3 分钟无操作自动漂移屏保</div>
+            <div class="setting-desc" data-i18n="setAutoSbDesc">防止 LCD / OLED 长期静止留残影，轻点即醒</div>
+          </div>
+          <button class="mini-btn accent" id="btnAutoSbToggle" onclick="toggleAutoStandby()">已开启</button>
+        </div>
+
+        <div class="setting-row">
+          <div>
+            <div class="setting-title" data-i18n="setAutoNight">🌙 定时夜间护眼模式</div>
+            <div class="setting-desc" data-i18n="setAutoNightDesc">到点自动柔光暗屏，早上恢复（点 🌙 可临时覆盖）</div>
+            <div class="night-range">
+              <span data-i18n="nightWindow">夜间时段</span>
+              <select class="night-sel" id="nightStartSel" onchange="saveNightSchedule()">
+                <option value="20">20:00</option><option value="21">21:00</option><option value="22">22:00</option>
+                <option value="23" selected>23:00</option><option value="0">00:00</option><option value="1">01:00</option>
+              </select>
+              <span data-i18n="nightTo">至</span>
+              <select class="night-sel" id="nightEndSel" onchange="saveNightSchedule()">
+                <option value="5">05:00</option><option value="6">06:00</option><option value="7" selected>07:00</option>
+                <option value="8">08:00</option><option value="9">09:00</option><option value="10">10:00</option>
+              </select>
+            </div>
+          </div>
+          <button class="mini-btn accent" id="btnAutoNightToggle" onclick="toggleAutoNight()">已开启</button>
+        </div>
+
+        <div class="setting-row">
+          <div>
+            <div class="setting-title" data-i18n="setWakeLock">🔒 网页防息屏 (Screen Wake Lock)</div>
+            <div class="setting-desc" id="wakeLockDesc">--</div>
+          </div>
+          <button class="mini-btn" onclick="requestWakeLock(true)" data-i18n="btnRelock">重新锁定</button>
+        </div>
+
+        <div class="setting-row">
+          <div>
+            <div class="setting-title" data-i18n="setPixelShift">✨ 后台像素微漂移 (Pixel Shift)</div>
+            <div class="setting-desc" id="shiftStatusTxt">--</div>
+          </div>
+          <button class="mini-btn" onclick="closeModal('modalSettings'); enterStandby();" data-i18n="btnEnterSb">立即进屏保</button>
+        </div>
+      </div>
+
+      <!-- 分页 2：界面与监控 -->
+      <div class="set-pane" id="setPaneUi">
+        <div class="setting-row" style="flex-direction:column;align-items:stretch;">
+          <div class="setting-title" data-i18n="setThemeTitle">🎨 主题色板（零功耗纯变量切换）</div>
+          <div class="theme-swatches" id="themeSwatches">
+            <button class="swatch-btn" data-theme-pick="ocean" onclick="pickTheme('ocean')"><span class="swatch-dot" style="background:#38bdf8;"></span><span data-i18n="themeOcean">深海蓝</span></button>
+            <button class="swatch-btn" data-theme-pick="oled" onclick="pickTheme('oled')"><span class="swatch-dot" style="background:#000000;"></span><span data-i18n="themeOled">OLED 纯黑</span></button>
+            <button class="swatch-btn" data-theme-pick="amber" onclick="pickTheme('amber')"><span class="swatch-dot" style="background:#f59e0b;"></span><span data-i18n="themeAmber">暖琥珀</span></button>
+            <button class="swatch-btn" data-theme-pick="aurora" onclick="pickTheme('aurora')"><span class="swatch-dot" style="background:#2dd4bf;"></span><span data-i18n="themeAurora">极光绿</span></button>
+            <button class="swatch-btn" data-theme-pick="cyber" onclick="pickTheme('cyber')"><span class="swatch-dot" style="background:#c084fc;"></span><span data-i18n="themeCyber">赛博紫</span></button>
+          </div>
+        </div>
+
+        <div class="setting-row" style="flex-direction:column;align-items:stretch;">
+          <div class="setting-title" data-i18n="setClockPrefs">🕒 时钟显示偏好（隐藏秒数可再降待机功耗）</div>
+          <div class="svc-toggle-row">
+            <button class="mini-btn cyan" id="cfgClock24Btn" onclick="toggleClock24h()">24h</button>
+            <button class="mini-btn cyan" id="cfgShowSecBtn" onclick="toggleShowSeconds()">显示秒数</button>
+            <button class="mini-btn cyan" id="cfgShowLunarBtn" onclick="cycleShowLunar()">农历: 自动</button>
+          </div>
+        </div>
+
+        <div class="setting-row" style="flex-direction:column;align-items:stretch;">
+          <div class="setting-title" data-i18n="setDisplayScale">📐 语言与等比例画面缩放</div>
+          <div class="setting-desc" data-i18n="setDisplayScaleDesc">界面自动按视口等比例缩放；也可按观看距离微调本设备倍率</div>
+          <div class="set-grid-2">
+            <div class="set-field">
+              <label for="cfgLang" data-i18n="lblLang">界面语言 / Language</label>
+              <select class="night-sel" id="cfgLang" style="padding:0.5rem 0.625rem;" onchange="onLangSelectChange()">
+                <option value="auto">Auto / 自动</option>
+                <option value="zh">简体中文</option>
+                <option value="en">English</option>
+              </select>
+            </div>
+            <div class="set-field">
+              <label for="cfgUiScale" data-i18n="lblScaleMul">本机缩放微调 (基于等比基准)</label>
+              <select class="night-sel" id="cfgUiScale" style="padding:0.5rem 0.625rem;" onchange="onScaleMulChange()">
+                <option value="0.85">85%</option>
+                <option value="0.92">92%</option>
+                <option value="1">100% (Auto)</option>
+                <option value="1.08">108%</option>
+                <option value="1.15">115%</option>
+                <option value="1.22">122%</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div class="setting-row" style="flex-direction:column;align-items:stretch;">
+          <div class="setting-title" data-i18n="setBrandTitle">🏷️ 顶部名称、端口与快捷城市</div>
+          <div class="set-grid-2">
+            <div class="set-field">
+              <label for="cfgTitle" data-i18n="lblTitle">顶部标题名称</label>
+              <input class="city-input" id="cfgTitle" type="text" placeholder="桌面整合中心" />
+            </div>
+            <div class="set-field">
+              <label for="cfgSunshinePort" data-i18n="lblSunPort">Sunshine 端口</label>
+              <input class="city-input" id="cfgSunshinePort" type="number" min="1" max="65535" placeholder="47990" />
+            </div>
+          </div>
+          <div class="set-field" style="margin-top:0.5rem;">
+            <label for="cfgQuickCities" data-i18n="lblQuickCities">快捷切换城市（逗号分隔）</label>
+            <input class="city-input" id="cfgQuickCities" type="text" placeholder="北京, 上海, 广州, 深圳, 杭州, 成都" />
+          </div>
+        </div>
+
+        <div class="setting-row" style="flex-direction:column;align-items:stretch;">
+          <div class="setting-title" data-i18n="setServicesTitle">🔌 可选服务模块显示（点按在 自动 / 显示 / 隐藏 间切换）</div>
+          <div class="setting-desc" data-i18n="setServicesDesc">默认「自动」：仅当主机已安装对应软件时显示，避免普通用户看到离线灰灯</div>
+          <div class="svc-toggle-row">
+            <button class="mini-btn" id="cfgSvcTs" onclick="cycleCfgSvc('tailscale')">Tailscale</button>
+            <button class="mini-btn" id="cfgSvcSd" onclick="cycleCfgSvc('spacedesk')">Spacedesk</button>
+            <button class="mini-btn" id="cfgSvcSun" onclick="cycleCfgSvc('sunshine')">Sunshine</button>
+            <button class="mini-btn" id="cfgSvcRdp" onclick="cycleCfgSvc('rdp')">RDP</button>
+          </div>
+        </div>
+
+        <div class="setting-row" style="flex-direction:column;align-items:stretch;">
+          <div class="setting-title" data-i18n="setDiskTitle">💾 主监控盘符与空间告警阈值 (GB)</div>
+          <div class="set-grid-2">
+            <div class="set-field">
+              <label for="cfgDiskWarn" data-i18n="lblDiskWarn">黄灯阈值（剩余小于 GB）</label>
+              <input class="city-input" id="cfgDiskWarn" type="number" min="1" max="5000" placeholder="25" />
+            </div>
+            <div class="set-field">
+              <label for="cfgDiskHot" data-i18n="lblDiskHot">红灯阈值（剩余小于 GB）</label>
+              <input class="city-input" id="cfgDiskHot" type="number" min="1" max="5000" placeholder="12" />
+            </div>
+          </div>
+        </div>
+
+        <div class="setting-row" style="flex-direction:column;align-items:stretch;">
+          <div class="setting-title" data-i18n="setMacrosTitle">⚡ 自定义快捷宏按钮（最多 6 个 · 显示在控台抽屉）</div>
+          <div class="setting-desc" data-i18n="setMacrosDesc">可配置 Home Assistant 智能灯 Webhook、系统截图/声音设置、启动软件或平板快捷网页</div>
+          <div class="macro-list" id="macroConfigList"></div>
+          <div class="macro-add-box">
+            <div class="macro-form-row">
+              <input class="city-input" id="mIcon" type="text" style="flex:0 0 3.2rem;text-align:center;" value="⚡" maxlength="4" />
+              <input class="city-input" id="mLabel" type="text" style="flex:1.2;" data-i18n-placeholder="macroNamePh" placeholder="按钮名称（如 书房台灯）" />
+              <select class="night-sel" id="mType" style="padding:0.45rem 0.5rem;">
+                <option value="webhook">Webhook (POST)</option>
+                <option value="key">主机快捷指令</option>
+                <option value="app">启动主机应用/路径</option>
+                <option value="url">平板打开网页</option>
+              </select>
+            </div>
+            <div class="macro-form-row">
+              <input class="city-input" id="mTarget" type="text" style="flex:1;" data-i18n-placeholder="macroTargetPh" placeholder="URL / 路径 / 指令名（如 snip, sound-settings, calc）" />
+              <button class="mini-btn accent" onclick="addCustomActionFromForm()" data-i18n="btnAddMacro">+ 添加</button>
+            </div>
+            <div class="macro-presets">
+              <button class="mini-btn" onclick="quickAddPresetMacro('snip')">📸 截图工具</button>
+              <button class="mini-btn" onclick="quickAddPresetMacro('sound-settings')">🎧 声音输出</button>
+              <button class="mini-btn" onclick="quickAddPresetMacro('calc')">🧮 计算器</button>
+              <button class="mini-btn" onclick="quickAddPresetMacro('taskmgr')">📊 任务管理器</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="set-save-bar">
+          <button class="mini-btn accent" onclick="saveServerUiConfig()" data-i18n="btnSaveConfig">💾 保存到主机配置</button>
+        </div>
+      </div>
+
+      <!-- 分页 3：通知与安全 -->
+      <div class="set-pane" id="setPaneRule">
+        <div class="setting-row" style="flex-direction:column;align-items:stretch;">
+          <div class="setting-title" data-i18n="setHlKw">✨ 高亮特效通知匹配关键词</div>
+          <div class="setting-desc" data-i18n="setHlKwDesc">通知来源或标题包含任一关键词（逗号分隔）时启用流光飘雪特效卡片</div>
+          <input class="city-input" id="cfgHighlightKw" type="text" style="margin-top:0.4375rem;" placeholder="Claude, AI, Bot, Antigravity" />
+        </div>
+
+        <div class="setting-row" style="flex-direction:column;align-items:stretch;">
+          <div class="setting-title" data-i18n="setIgnorePeers">🌐 Tailscale 列表隐藏节点名</div>
+          <div class="setting-desc" data-i18n="setIgnorePeersDesc">不想在顶栏设备数和弹窗里显示的节点名（逗号分隔，留空显示全部）</div>
+          <input class="city-input" id="cfgIgnorePeers" type="text" style="margin-top:0.4375rem;" placeholder="test-vm, relay-node" />
+        </div>
+
+        <div class="setting-row" style="flex-direction:column;align-items:stretch;">
+          <div class="setting-title" data-i18n="setTokenTitle">🔐 局域网访问口令（可选 · DESK_HUB_TOKEN）</div>
+          <div class="setting-desc" id="authStatusDesc">--</div>
+          <div class="city-form">
+            <input class="city-input" id="cfgAuthToken" type="password" data-i18n-placeholder="tokenPlaceholder" placeholder="若主机设置了 DESK_HUB_TOKEN，请填在此处" />
+            <button class="mini-btn accent" onclick="saveLocalToken()" data-i18n="btnApply">应用</button>
+            <button class="mini-btn" onclick="clearLocalToken()" data-i18n="btnClear">清空</button>
+          </div>
+        </div>
+
+        <div class="setting-row" style="flex-direction:column;align-items:stretch;">
+          <div class="setting-title" data-i18n="setThemeInfo">🎨 本地私有皮肤隔离</div>
+          <div class="setting-desc" data-i18n="setThemeInfoDesc">开源样式位于 public/highlight-card.css；私人图标/主题放 public/local-theme.css（已 gitignore）</div>
+        </div>
+
+        <div class="set-save-bar">
+          <button class="mini-btn accent" onclick="saveServerUiConfig()" data-i18n="btnSaveRules">💾 保存通知与节点规则</button>
+        </div>
+      </div>
+
+      <!-- 分页 4：扫码连接平板 -->
+      <div class="set-pane" id="setPaneConnect">
+        <div class="setting-row" style="flex-direction:column;align-items:stretch;">
+          <div class="setting-title" data-i18n="setQrTitle">📱 平板 / 手机扫码直连</div>
+          <div class="setting-desc" data-i18n="setQrDesc">使用平板相机扫码即可直接打开中控台（局域网连不上时请先运行 allow-firewall.ps1）</div>
+          <div class="qr-grid" id="qrConnectGrid">
+            <div class="setting-desc">加载本机局域网地址中...</div>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div>
+            <div class="setting-title" data-i18n="setDemoRow">✨ 交互演示模式 (?demo=1)</div>
+            <div class="setting-desc" data-i18n="setDemoRowDesc">零后端模拟硬件、音乐与弹窗，适合无环境快速体验</div>
+          </div>
+          <button class="mini-btn cyan" id="btnDemoAction" onclick="toggleDemoMode()">预览演示</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 弹窗 4：正在播放大封面沉浸视图 -->
+  <div class="modal-backdrop" id="modalMedia" onclick="closeModalOnBg(event, 'modalMedia')">
+    <div class="modal-box">
+      <div class="modal-head">
+        <span class="modal-title" id="detMediaApp">🎵 正在播放</span>
+        <div style="display:flex;gap:0.5rem;align-items:center;">
+          <button class="mini-btn accent" onclick="closeModal('modalMedia'); setImmersive(true);" data-i18n="btnOpenImmersive">✨ 沉浸大舞台</button>
+          <button class="modal-close" onclick="closeModal('modalMedia')">✕</button>
+        </div>
+      </div>
+      <div class="media-modal-body">
+        <div class="media-big-cover">
+          <img id="detMediaCover" alt="Album Cover" />
+          <span id="detMediaPh" style="font-size:3rem;opacity:.6;">🎵</span>
+        </div>
+        <div class="media-big-meta">
+          <div class="media-big-title" id="detMediaTitle">--</div>
+          <div class="media-big-artist" id="detMediaArtist">--</div>
+          <div class="media-big-album" id="detMediaAlbum"></div>
+          <div style="margin-top:0.375rem;">
+            <div class="np-prog-track" style="height:0.375rem;"><div class="np-prog-fill" id="detMediaProg"></div></div>
+            <div style="display:flex;justify-content:space-between;font-size:0.6875rem;color:var(--muted);margin-top:0.25rem;font-variant-numeric:tabular-nums;">
+              <span id="detMediaPos">00:00</span>
+              <span id="detMediaEnd">00:00</span>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="media-big-ctrls">
+        <button class="m-btn" onclick="doAction('media-prev')"><span class="ico">⏮</span></button>
+        <button class="m-btn primary" onclick="doAction('media-playpause')"><span class="ico" id="detMediaPlayIco">▶</span></button>
+        <button class="m-btn" onclick="doAction('media-next')"><span class="ico">⏭</span></button>
+        <button class="m-btn" onclick="doAction('vol-down')"><span class="ico">🔉</span></button>
+        <button class="m-btn" onclick="doAction('vol-mute')"><span class="ico">🔇</span></button>
+        <button class="m-btn" onclick="doAction('vol-up')"><span class="ico">🔊</span></button>
+      </div>
+    </div>
+  </div>
+
+  <div class="hud-banner" id="hudBanner" onclick="onBannerClick()"></div>
+  <div class="toast" id="toast"></div>
+
+  <script src="./app.js"></script>
+</body>
+</html>

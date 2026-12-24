@@ -1,0 +1,13 @@
+# 运行时个人数据（含通知历史、天气定位经纬度、封面缓存与个人设置）
+data/
+
+# 本地私有皮肤/头像覆盖（保留本机定制，不上传至公开仓库）
+public/local-theme.css
+
+# 临时文件与备份
+*.bak
+*.bak-*
+*.log
+node_modules/
+.DS_Store
+Thumbs.db

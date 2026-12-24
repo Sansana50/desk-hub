@@ -1,0 +1,34 @@
+{
+  "name": "desk-hub",
+  "version": "3.6.0",
+  "description": "Zero-dependency Windows Desk Hub dashboard & unified notification center with proportional scaling, OLED/custom themes, Stream Deck macros, and QR connect.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "tray": "wscript.exe start-tray.vbs",
+    "stop": "powershell -NoProfile -ExecutionPolicy Bypass -File stop-desk-hub.ps1",
+    "firewall": "powershell -NoProfile -ExecutionPolicy Bypass -File allow-firewall.ps1",
+    "install-startup": "powershell -NoProfile -ExecutionPolicy Bypass -File install-startup.ps1",
+    "uninstall-startup": "powershell -NoProfile -ExecutionPolicy Bypass -File uninstall-startup.ps1"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Sansana50/desk-hub.git"
+  },
+  "homepage": "https://github.com/Sansana50/desk-hub#readme",
+  "keywords": [
+    "desk-hub",
+    "dashboard",
+    "tablet",
+    "windows",
+    "smtc",
+    "tailscale",
+    "notifications",
+    "zero-dependency",
+    "pwa"
+  ],
+  "license": "MIT"
+}
