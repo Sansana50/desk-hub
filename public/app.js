@@ -1815,7 +1815,7 @@ function renderNotifyListFromCache() {
       <div class="n-title">${escHtml(n.title)}</div>
       ${n.body ? `<div class="n-body">${escHtml(n.body)}</div>` : ''}
       ${otpHtml}`;
-    return `<div class="n-item${isHl ? ' hl-card' : ''}${isNewHl ? ' hl-new' : ''}" onclick="this.classList.toggle('expanded')">${isHl ? `<div class="hl-avatar" role="img" aria-label="${escHtml(n.source)}"></div><div class="hl-main">${inner}</div>` : inner}</div>`;
+    return `<div class="n-item${isHl ? ' hl-card' : ''}${isNewHl ? ' hl-new' : ''}" onclick="this.classList.toggle('expanded')">${isHl ? `<div class="hl-bg" aria-hidden="true"><div class="hl-snow"></div></div><div class="hl-avatar" role="img" aria-label="${escHtml(n.source)}"></div><div class="hl-main">${inner}</div>` : inner}</div>`;
   }).join('');
   cachedNotifies.forEach((n) => hlSeenIds.add(n.id));
   hlFirstRender = false;
@@ -1870,7 +1870,7 @@ function showNotifyBanner(n) {
   const closeBtnHtml = `<button class="hud-close" onclick="dismissBannerBtn(event)" aria-label="Close">✕</button>`;
   const banner = $('hudBanner');
   banner.classList.remove('show');
-  banner.innerHTML = closeBtnHtml + (bannerHl ? `<div class="hl-avatar" role="img" aria-label="${escHtml(n.source)}"></div><div class="hl-main">${bannerInner}</div>` : bannerInner);
+  banner.innerHTML = closeBtnHtml + (bannerHl ? `<div class="hl-bg" aria-hidden="true"><div class="hl-snow"></div></div><div class="hl-avatar" role="img" aria-label="${escHtml(n.source)}"></div><div class="hl-main">${bannerInner}</div>` : bannerInner);
   banner.classList.toggle('hl-card', bannerHl);
   void banner.offsetWidth;
   banner.classList.add('show');
