@@ -3,7 +3,7 @@
 
 'use strict';
 
-const APP_VERSION = '3.6';
+const APP_VERSION = '3.6.1';
 const $ = id => document.getElementById(id);
 
 // 检测是否进入免后端演示模式 (?demo=1 / file:// / GitHub Pages 静态托管)
@@ -1061,10 +1061,10 @@ function updateClock(force) {
   const ampm = is12h ? (rawHr >= 12 ? 'PM' : 'AM') : '';
   const hm = String(dispHr).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0');
   const s = String(now.getSeconds()).padStart(2, '0');
-  const showSec = uiCfg.showSeconds !== false;
+  const showSec = uiCfg.showSeconds !== false && !standbyActive;
 
-  // 隐藏秒数时同一分钟内跳过 DOM 写入，进一步降低待机帧率至 ~0.02 FPS
-  const clockKey = `${hm}|${ampm}|${showSec ? s : ''}|${activeLang}|${uiCfg.showLunar}`;
+  // 隐藏秒数或处于屏保时同一分钟内跳过 DOM 写入，进一步降低待机帧率至 ~0.02 FPS
+  const clockKey = `${hm}|${ampm}|${showSec ? s : ''}|${activeLang}|${uiCfg.showLunar}|${standbyActive ? 1 : 0}`;
   if (force || clockKey !== lastRenderedClockKey) {
     lastRenderedClockKey = clockKey;
     const dateStr = formatDateText(now);
@@ -1199,7 +1199,8 @@ function enterStandby() {
   $('sbStage').style.transform = 'translate3d(0, 0, 0)';
   $('standbyOverlay').classList.add('active');
   clearInterval(sbDriftTimer);
-  sbDriftTimer = setInterval(moveStandbyZone, 45 * 1000);
+  sbDriftTimer = setInterval(moveStandbyZone, 90 * 1000);
+  scheduleNextPoll(false);
 }
 
 function exitStandby(evt) {
@@ -1211,6 +1212,8 @@ function exitStandby(evt) {
   clearInterval(sbDriftTimer);
   sbDriftTimer = null;
   resetIdleTimer();
+  updateClock(true);
+  scheduleNextPoll(true);
 }
 
 function resetIdleTimer() {
@@ -2078,7 +2081,14 @@ async function requestWakeLock(manualToast) {
   }
 }
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && !wakeLockSentinel) requestWakeLock(false);
+  if (document.visibilityState === 'visible') {
+    if (!wakeLockSentinel) requestWakeLock(false);
+    updateClock(true);
+    scheduleNextPoll(true);
+  } else {
+    clearTimeout(pollTimer);
+    pollTimer = null;
+  }
 });
 document.addEventListener('pointerdown', () => {
   if (!wakeLockSentinel && 'wakeLock' in navigator) requestWakeLock(false);
@@ -2385,7 +2395,27 @@ updateClock(true);
 setInterval(() => updateClock(false), 1000);
 resetIdleTimer();
 requestWakeLock(false);
+// 自适应省电轮询：正常亮屏 2.5s · 屏保 15s · 主机休眠/离线 30s · 页面不可见暂停 0 唤醒
+let pollTimer = null;
+function getAdaptivePollMs() {
+  if (IS_DEMO) return standbyActive ? 15000 : 2500;
+  if (consecutivePollFails >= 4) return 30000;
+  if (standbyActive) return 15000;
+  return 2500;
+}
+function scheduleNextPoll(immediate) {
+  clearTimeout(pollTimer);
+  pollTimer = null;
+  if (document.visibilityState === 'hidden') return;
+  if (immediate) {
+    pollStatus().finally(() => scheduleNextPoll(false));
+  } else {
+    pollTimer = setTimeout(() => {
+      pollStatus().finally(() => scheduleNextPoll(false));
+    }, getAdaptivePollMs());
+  }
+}
+
 loadNote();
 fetchNotifications();
-pollStatus();
-setInterval(pollStatus, 2500);
+scheduleNextPoll(true);

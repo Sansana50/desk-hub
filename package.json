@@ -1,6 +1,6 @@
 {
   "name": "desk-hub",
-  "version": "3.6.0",
+  "version": "3.6.1",
   "description": "Zero-dependency Windows Desk Hub dashboard & unified notification center with proportional scaling, OLED/custom themes, Stream Deck macros, and QR connect.",
   "main": "server.js",
   "scripts": {

@@ -2,6 +2,12 @@
 
 All notable changes to **Desk Hub** are documented in this file.
 
+## [3.6.1] - 2026-12-26
+
+### Improved
+- **Adaptive Low-Power Polling**: Dynamically scales status polling intervals by screen/host state (`2.5s` active → `15s` StandBy → `30s` host offline/sleeping → completely paused with `0` wakeups when tab is hidden), dramatically reducing tablet battery drain.
+- **StandBy Ultra-Low-FPS Mode**: Automatically hides per-second clock updates during anti-burn-in StandBy (`~0.02 FPS`) and switches drift animation from continuous `6.5s` every `45s` to crisp `0.35s` every `90s`.
+
 ## [3.6.0] - 2026-12-25
 
 ### Added

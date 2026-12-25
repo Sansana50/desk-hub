@@ -291,7 +291,7 @@ function isRequestAuthorized(req, parsedUrl) {
 }
 
 const state = {
-  appVersion: '3.6',
+  appVersion: '3.6.1',
   authRequired: !!getAuthToken(),
   uiConfig: { ...DEFAULT_UI_CONFIG, services: { ...DEFAULT_UI_CONFIG.services }, customActions: [] },
   detected: {
