@@ -5,7 +5,7 @@
 **Zero-dependency Windows desk dashboard, mini Stream Deck & unified notification center**  
 Built for old tablets, OLED phones & secondary displays — Proportional Scaling · Benchmarked Low-Heat · QR Instant Connect
 
-[![Version](https://img.shields.io/badge/version-3.6.0-38bdf8?style=flat-square)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-3.7.0-38bdf8?style=flat-square)](./CHANGELOG.md)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-34d399?style=flat-square)](#project-structure)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.5.0-818cf8?style=flat-square)](#requirements)
 [![Platform](https://img.shields.io/badge/host-Windows%2010%20%2F%2011-60a5fa?style=flat-square)](#quick-start)

@@ -5,7 +5,7 @@
 **零依赖（Zero npm dependencies）的 Windows 桌面副屏中控台、轻量 Stream Deck 与统一通知中心**  
 专为闲置旧平板、OLED 旧手机与桌面副屏深度打磨 —— 等比例缩放 · 实测低温护屏 · 扫码即连 · 开箱即用
 
-[![Version](https://img.shields.io/badge/version-3.6.0-38bdf8?style=flat-square)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-3.7.0-38bdf8?style=flat-square)](./CHANGELOG.md)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-34d399?style=flat-square)](#项目结构)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.5.0-818cf8?style=flat-square)](#环境要求)
 [![Platform](https://img.shields.io/badge/host-Windows%2010%20%2F%2011-60a5fa?style=flat-square)](#快速开始)
