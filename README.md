@@ -2,13 +2,14 @@
 
 # 🖥️ 桌面整合中心 · Desk Hub
 
-**零依赖（Zero npm dependencies）的 Windows 桌面副屏中控台、轻量 Stream Deck 与统一通知中心**  
-专为闲置旧平板、OLED 旧手机与桌面副屏深度打磨 —— 等比例缩放 · 实测低温护屏 · 扫码即连 · 开箱即用
+**零依赖（Zero npm dependencies）的跨平台桌面副屏中控台、无线算力坞底座、轻量 Stream Deck 与统一通知中心**  
+专为闲置旧平板、OLED 旧手机与桌面副屏深度打磨 —— 等比例缩放 · 实测低温护屏 · `<5ms` 常驻管道 · 扫码即连
 
-[![Version](https://img.shields.io/badge/version-3.7.0-38bdf8?style=flat-square)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-3.8.0-38bdf8?style=flat-square)](./CHANGELOG.md)
+[![Desk Hub CI](https://github.com/Sansana50/desk-hub/actions/workflows/ci.yml/badge.svg)](https://github.com/Sansana50/desk-hub/actions/workflows/ci.yml)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-34d399?style=flat-square)](#项目结构)
-[![Node.js](https://img.shields.io/badge/node-%3E%3D22.5.0-818cf8?style=flat-square)](#环境要求)
-[![Platform](https://img.shields.io/badge/host-Windows%2010%20%2F%2011-60a5fa?style=flat-square)](#快速开始)
+[![Node.js](https://img.shields.io/badge/node-%3E%3D18.0.0-818cf8?style=flat-square)](#快速开始)
+[![Platform](https://img.shields.io/badge/host-Windows%20%7C%20macOS%20%7C%20Linux-60a5fa?style=flat-square)](#快速开始)
 [![License: MIT](https://img.shields.io/badge/license-MIT-f5b942?style=flat-square)](./LICENSE)
 
 ### [🚀 免安装在线交互体验 (Live Demo)](https://sansana50.github.io/desk-hub/?demo=1)
@@ -64,10 +65,10 @@
   - 全量基于根字号 `rem` 等比例缩放（横屏 `960×600` / 竖屏 `430×760` 基准），无论是 7 寸旧平板、8 寸 16:10、4:3 iPad、1080p/4K 显示器还是竖屏手机，无黑边等比铺满且矢量清晰；设置内支持按观看距离微调倍率（`85%–122%`）。
 - **🎨 5 套零功耗主题色板 + 时钟细节偏好**
   - 内置 **深海蓝 / OLED 纯黑 / 暖琥珀 / 极光绿 / 赛博紫**（纯 CSS 变量零能耗切换，支持 `?theme=oled` 直达）；支持 **12/24 小时制**、**隐藏秒数极低刷**、**原生零依赖农历**。
-- **⚡ 自定义快捷宏（轻量版免费 Stream Deck）**
-  - 在设置中自由配置最多 6 个控台按钮，支持 **Home Assistant / 米家智能灯 Webhook**、**主机系统指令**（截图工具、声音输出切换、计算器、任务管理器）、**安全启动主机软件/路径**与**平板快捷链接**。
-- **🎵 Windows SMTC 实时媒体同步 + 沉浸唱片舞台**
-  - 纯原生 PowerShell 监听 Windows SMTC（网易云、QQ 音乐、Salt Player、Spotify、Apple Music、PotPlayer、浏览器等），同步歌名、歌手、专辑、进度与高清封面，支持中央大封面沉浸舞台与滑动切歌。
+- **⚡ 自定义快捷宏（轻量版免费 Stream Deck）+ 📊 自定义 JSON 数据小组件**
+  - 在设置中自由配置最多 6 个控台按钮（Home Assistant 智能灯 Webhook、截图/声音设置/计算器/任务管理器、安全启动主机软件/网页与平板链接），以及最多 4 个 **实时 JSON 数据小组件**（服务端防跨域缓存拉取任意 HTTP JSON 接口并按点路径提取指标，如 GitHub Stars、NAS 状态、传感器数值）。
+- **🎵 `<5ms` 常驻守护管道 + SSE 实时总线 + 跨平台兼容**
+  - Windows 下通过单进程常驻 `host-agent.ps1` 预编译原生 Win32 指令与监听 SMTC 专辑封面，音量调节/切歌响应 `<5ms` 零子进程毛刺，配合 `/api/stream` SSE 秒级推送；同时原生兼容 **macOS** 与 **Linux** 主机作为副屏或 [Desk Core](https://github.com/Sansana50/desk-core) 无线算力坞底座。
 - **🔔 三合一统一通知中心与验证码一键复制**
   - 自动读取 Windows 系统通知库（需 Node `>= 22.5` 内置 `node:sqlite`，低版本自动降级），暴露 `/api/notify` 供手机转发器或 AI 助手推送；自动提取 4–8 位验证码一键写入电脑剪贴板。
 - **🧠 智能环境感知 + 实时网速 + 离线扫码直连**
@@ -209,20 +210,20 @@ curl -X POST http://127.0.0.1:8899/api/notify \
 
 ```text
 desk-hub/
-├── server.js               # 零依赖 Node.js 后端（硬件/网速/SMTC/通知/天气/宏/扫码页）
+├── server.js               # 零依赖 Node.js 主服务（硬件/网速/SSE/通知/天气/小组件/扫码页）
+├── host-agent.ps1          # Windows 单进程常驻守护管道（SMTC 封面 + <5ms 按键/息屏/剪贴板 RPC）
 ├── qr.js                   # 零依赖 ISO/IEC 18004 QR Code 编码器（终端字符 + 矢量 SVG）
-├── media-watcher.ps1       # 原生 PowerShell Windows SMTC 实时媒体与封面监听脚本
 ├── tray.ps1 / tray.bat     # 原生 Windows 系统托盘常驻程序（右键一键管理）
-├── public/
-│   ├── index.html          # 语义化主入口（支持独立打开与 GitHub Pages ?demo=1）
-│   ├── style.css           # 全画面 rem 等比例缩放样式 + 5 套零功耗主题色板
-│   ├── app.js              # 缩放引擎、双语、农历、手势/快捷键、宏管理与演示模式
-│   ├── highlight-card.css  # 开源公版流光高亮通知卡片样式
-│   ├── local-theme.css     # (gitignored) 可选本机私有皮肤覆盖
-│   ├── manifest.json       # PWA 清单
-│   └── icon.svg            # 应用图标
-├── .github/workflows/      # GitHub Pages 在线 Demo 自动部署工作流 & Issue 模板
-├── docs/screenshots/       # 脱敏展示截图
+├── src/
+│   ├── security.js         # IP 白名单、常量时间 Token 校验、SSRF 防护与原子 JSON 写入
+│   ├── config-schema.js    # UI 配置、快捷宏与自定义 JSON 数据小组件 Schema 规范化
+│   ├── otp.js              # 安全 Toast XML 实体解码与高精度验证码提取
+│   ├── weather.js          # 抗代理漂移智能定位与 Open-Meteo 气象解析
+│   ├── widgets.js          # 自定义 JSON 数据卡片服务端拉取与安全点路径提取
+│   └── platform.js         # Windows 常驻守护 RPC + macOS / Linux 跨平台适配层
+├── public/                 # 零构建同源前端（支持独立打开与 GitHub Pages ?demo=1）
+├── test/                   # Node 原生 node:test 单元与 HTTP 极端边界集成测试套件
+├── .github/workflows/      # Node 20/22 自动化 CI 与 GitHub Pages 在线 Demo 部署工作流
 └── data/                   # (gitignored) 本机运行时配置、通知与缓存
 ```
 

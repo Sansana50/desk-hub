@@ -2,6 +2,23 @@
 
 All notable changes to **Desk Hub** are documented in this file.
 
+## [3.8.0] - 2026-12-28
+
+### Added
+- **Single-Process Persistent Host Agent (`host-agent.ps1` + `src/platform.js`)**: Pre-compiles Win32 `keybd_event` / `SendMessage` once in memory and multiplexes SMTC media watching, `<5ms` volume/media/display-off actions, clipboard read/write, service detection, and fallback DirectX 3D GPU utilization over a single UTF-8 JSON-RPC pipe — eliminating dozens of cold PowerShell spawns per minute with automatic fallback.
+- **Cross-Platform Compute Dock Support (Windows / macOS / Linux)**: Added native macOS (`osascript`, `pmset`, `pbcopy`/`pbpaste`, `netstat -ib`, `system_profiler`) and Linux (`playerctl`, `pactl`, `loginctl`, `wl-copy`/`xclip`, zero-spawn `/proc/net/dev`) adapters in `src/platform.js`; relaxed Node.js engine requirement to `>=18.0.0` (Node `>=22.5` automatically enables `node:sqlite` Windows Toast sync).
+- **Real-Time SSE Event Bus (`GET /api/stream`)**: Pushes `media`, `notify`, and `config` events in milliseconds to connected dashboards (with `?token=` / Header authentication when `DESK_HUB_TOKEN` is enabled).
+- **Custom JSON Data Widgets (`GET /api/widgets`, `customWidgets`)**: Configure up to 4 live JSON metric tiles in Settings → Display with safe dot-path extraction (`a.b[0].c`, prototype-pollution immune), SSRF protection, and server-side TTL caching (no browser CORS failures).
+- **Zero-Dependency Automated Test Suite & CI (`npm test`, `.github/workflows/ci.yml`)**: Modularized backend into `src/security.js`, `src/config-schema.js`, `src/otp.js`, `src/weather.js`, `src/widgets.js`, and `src/platform.js` with Node `node:test` unit + live HTTP integration tests across Node 20 & 22.
+
+### Fixed & Hardened
+- **Eliminated First-Load Double Refresh**: Switched frontend version check from static constant comparison to runtime server-upgrade detection (`loadedServerVersion`), preventing unnecessary `location.reload()` on new tabs while preserving seamless hot-reload on backend upgrades.
+- **Security & Extreme Edge-Case Hardening**:
+  - Constant-time SHA-256 `crypto.timingSafeEqual` token verification + IPv6 ULA/Link-Local private subnet support;
+  - Blocked remote unauthenticated injection of `type: "app"` custom macros and UNC network-share execution paths (`\\server\share`);
+  - Hardened SSRF checks against cloud IMDS (`169.254.0.0/16`, Alibaba/GCP metadata) and self-recursive webhook loops;
+  - Atomic JSON persistence (`writeJsonAtomicSync`), multi-chunk UTF-8 safe `Buffer.concat` body reader with graceful `413` responses, non-blocking async WPN database copying, malformed URL / sibling-prefix path traversal guards, and proxy-resilient China timezone geolocation.
+
 ## [3.7.0] - 2026-12-27
 
 ### Added

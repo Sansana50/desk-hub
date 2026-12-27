@@ -1,62 +1,107 @@
-// 8 寸桌面整合中心 (Desk Hub) - 零依赖 Node.js 后端服务
-// 功能：主机硬件监控、Tailscale 设备状态、媒体/副屏遥控、跨设备剪贴板、三合一实时通知中心
+// =========================================================================
+// 桌面整合中心 · Desk Hub v3.8.0 — 零依赖跨平台桌面副屏中控台与无线算力坞底座
+// 模块分层：
+//   - src/security.js      : 私网/Tailscale IP 白名单、常量时间 Token 校验、SSRF 防护、原子 JSON 写入
+//   - src/config-schema.js : UI 配置、快捷宏与自定义 JSON 数据小组件规范化
+//   - src/otp.js           : 安全 Toast XML 解码与高精度验证码提取
+//   - src/weather.js       : 抗代理漂移智能地理位置解析与 Open-Meteo 气象映射
+//   - src/widgets.js       : 自定义 JSON 数据卡片代理拉取、点路径提取与内存缓存
+//   - src/platform.js      : Windows 单进程常驻 host-agent.ps1 (<5ms 控制) + macOS / Linux 跨平台适配
+// =========================================================================
+
+'use strict';
 
 const http = require('http');
 const fs = require('fs');
+const fsp = require('fs/promises');
 const path = require('path');
 const os = require('os');
-const { execFile, spawn } = require('child_process');
 const qr = require('./qr');
+
+const {
+  isLoopbackIP,
+  isAllowedIP,
+  isRequestAuthorized,
+  validateExternalHttpUrl,
+  isSafeAppTarget,
+  guardCustomActionsWrite,
+  writeJsonAtomicSync,
+  readJsonBody
+} = require('./src/security');
+const {
+  DEFAULT_UI_CONFIG,
+  normalizeUiConfig
+} = require('./src/config-schema');
+const {
+  decodeXmlEntities,
+  extractOtpCode
+} = require('./src/otp');
+const {
+  mapWmoWeather,
+  resolveAutoLocation,
+  geocodeCity
+} = require('./src/weather');
+const {
+  createWidgetFetcher
+} = require('./src/widgets');
+const {
+  createHostPlatform
+} = require('./src/platform');
+
 let DatabaseSync = null;
-try {
-  ({ DatabaseSync } = require('node:sqlite'));
-} catch (_) {
-  console.warn('[DeskHub] 当前 Node 版本不支持内置 node:sqlite（需 >= 22.5），已降级运行：仅跳过 Windows 通知库读取，其余监控/音乐/天气/Webhook 推送均正常可用。');
+if (process.platform === 'win32') {
+  try {
+    ({ DatabaseSync } = require('node:sqlite'));
+  } catch (_) {
+    console.warn('[DeskHub] 当前 Node 版本未启用内置 node:sqlite（需 >= 22.5），已优雅降级：仅跳过 Windows 系统通知库读取，其余功能均正常可用。');
+  }
 }
 
+const APP_VERSION = '3.8.0';
 const PORT = parseInt(process.env.DESK_HUB_PORT || '8899', 10);
-const PUBLIC_DIR = path.join(__dirname, 'public');
-const DATA_DIR = path.join(__dirname, 'data');
+const PUBLIC_DIR = path.resolve(__dirname, 'public');
+const PUBLIC_PREFIX = PUBLIC_DIR + path.sep;
+const DATA_DIR = path.resolve(process.env.DESK_HUB_DATA_DIR || path.join(__dirname, 'data'));
 const NOTES_FILE = path.join(DATA_DIR, 'notes.json');
 const NOTIFY_FILE = path.join(DATA_DIR, 'notifications.json');
 const CONFIG_FILE = path.join(DATA_DIR, 'config.json');
 const WEATHER_CACHE_FILE = path.join(DATA_DIR, 'weather_cache.json');
 const COVER_FILE = path.join(DATA_DIR, 'media_cover.bin');
 const MEMORY_DIR = path.resolve(process.env.DESK_MEMORY_DIR || path.join(os.homedir(), 'Documents', 'DeskMemory'));
-const MEDIA_WATCHER = path.join(__dirname, 'media-watcher.ps1');
-const WPN_SRC = path.join(process.env.LOCALAPPDATA || '', 'Microsoft', 'Windows', 'Notifications', 'wpndatabase.db');
+const HOST_AGENT_SCRIPT = path.join(__dirname, 'host-agent.ps1');
+const WPN_SRC = process.platform === 'win32'
+  ? path.join(process.env.LOCALAPPDATA || '', 'Microsoft', 'Windows', 'Notifications', 'wpndatabase.db')
+  : '';
 const WPN_CACHE = path.join(DATA_DIR, 'wpn_cache.db');
 
 if (!fs.existsSync(DATA_DIR)) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
 }
 
-// 仅放行本机、常见私网与 Tailscale (100.64.0.0/10) 来源 IP
-function isAllowedIP(rawIp) {
-  if (!rawIp) return false;
-  let ip = rawIp.replace(/^::ffff:/, '');
-  if (ip === '127.0.0.1' || ip === '::1' || ip === 'localhost') return true;
-  if (ip.startsWith('192.168.') || ip.startsWith('10.')) return true;
-  const parts = ip.split('.').map(Number);
-  if (parts.length === 4 && parts.every(n => Number.isInteger(n) && n >= 0 && n <= 255)) {
-    if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
-    if (parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127) return true;
+function getAuthToken() {
+  return String(process.env.DESK_HUB_TOKEN || '').trim();
+}
+
+// ==================== 实时 SSE 事件总线 (/api/stream) ====================
+const sseClients = new Set();
+
+function broadcastSse(eventName, payloadObj) {
+  if (!sseClients.size) return;
+  const msg = `event: ${eventName}\ndata: ${JSON.stringify(payloadObj)}\n\n`;
+  for (const res of Array.from(sseClients)) {
+    try {
+      res.write(msg);
+    } catch (_) {
+      sseClients.delete(res);
+    }
   }
-  return false;
 }
 
-function runExec(cmd, args, timeoutMs = 4500) {
-  return new Promise((resolve) => {
-    execFile(cmd, args, { timeout: timeoutMs, windowsHide: true, maxBuffer: 2 * 1024 * 1024 }, (err, stdout, stderr) => {
-      resolve({ ok: !err, stdout: (stdout || '').toString('utf8'), stderr: (stderr || '').toString('utf8') });
-    });
-  });
-}
-
-// ==================== 通知聚合子系统 ====================
+// ==================== 通知聚合子系统（异步非阻塞 WPN 读取） ====================
 let notifyStore = loadNotifyStore();
 let winNotifications = [];
 let lastWpnMtime = 0;
+let wpnSampling = false;
 
 function loadNotifyStore() {
   try {
@@ -72,36 +117,7 @@ function loadNotifyStore() {
 }
 
 function saveNotifyStore() {
-  try {
-    fs.writeFileSync(NOTIFY_FILE, JSON.stringify(notifyStore, null, 2), 'utf8');
-  } catch (_) {}
-}
-
-function decodeXmlEntities(str) {
-  return String(str || '')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
-    .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(parseInt(dec, 10)))
-    .replace(/&amp;/g, '&');
-}
-
-// 仅在包含验证码上下文时提取 4-8 位验证码，避免误伤普通数字
-function extractOtpCode(text) {
-  const s = String(text || '');
-  if (!/(验证码|校验码|动态码|确认码|安全码|口令|code|otp|verification|passcode)/i.test(s)) {
-    return null;
-  }
-  // 优先匹配紧跟关键词后的 4-8 位数字/字母码
-  const m1 = s.match(/(?:验证码|校验码|动态码|确认码|安全码|code|otp|passcode)[^0-9A-Za-z]{0,8}(\d{4,8})\b/i);
-  if (m1) return m1[1];
-  const m2 = s.match(/\b(\d{4,8})\b[^0-9]{0,12}(?:为您的|是您的|验证码|校验码|有效|minute|min)/i);
-  if (m2) return m2[1];
-  const m3 = s.match(/(?:^|[^\d])(\d{6})(?:[^\d]|$)/);
-  if (m3) return m3[1];
-  return null;
+  writeJsonAtomicSync(NOTIFY_FILE, notifyStore);
 }
 
 function mapWinAppName(primaryId) {
@@ -119,7 +135,6 @@ function mapWinAppName(primaryId) {
   if (low.includes('windows.systemtoast') || low.includes('security') || low.includes('defender')) {
     return { app: 'Windows', tag: 'sys' };
   }
-  // 去掉 GUID 或长包名后缀
   if (/^\{[0-9a-f-]+\}$/i.test(id)) return { app: '桌面应用', tag: 'app' };
   const short = id.split('!')[0].split('.').pop() || 'Windows';
   return { app: short.slice(0, 14), tag: 'sys' };
@@ -148,33 +163,36 @@ function parseToastPayload(payloadBuf) {
     const clean = decodeXmlEntities(m[1]).replace(/\s+/g, ' ').trim();
     if (clean) texts.push(clean);
   }
-  const title = texts[0] || '';
-  const body = texts.slice(1).join(' · ');
-  return { title, body };
+  return { title: texts[0] || '', body: texts.slice(1).join(' · ') };
 }
 
-function sampleWindowsNotifications() {
-  if (!DatabaseSync || !WPN_SRC || !fs.existsSync(WPN_SRC)) return;
+async function sampleWindowsNotifications() {
+  if (!DatabaseSync || !WPN_SRC || wpnSampling) return;
+  wpnSampling = true;
   try {
-    let mtime = fs.statSync(WPN_SRC).mtimeMs;
+    if (!fs.existsSync(WPN_SRC)) return;
+    const stMain = await fsp.stat(WPN_SRC);
+    let mtime = stMain.mtimeMs;
     const walSrc = WPN_SRC + '-wal';
-    if (fs.existsSync(walSrc)) {
-      mtime = Math.max(mtime, fs.statSync(walSrc).mtimeMs);
-    }
+    try {
+      const stWal = await fsp.stat(walSrc);
+      mtime = Math.max(mtime, stWal.mtimeMs);
+    } catch (_) {}
+
     if (mtime === lastWpnMtime && winNotifications.length > 0) return;
 
-    fs.copyFileSync(WPN_SRC, WPN_CACHE);
+    await fsp.copyFile(WPN_SRC, WPN_CACHE);
     for (const suf of ['-wal', '-shm']) {
       const s = WPN_SRC + suf;
       const d = WPN_CACHE + suf;
       if (fs.existsSync(s)) {
-        try { fs.copyFileSync(s, d); } catch (_) {}
+        try { await fsp.copyFile(s, d); } catch (_) {}
       } else if (fs.existsSync(d)) {
-        try { fs.unlinkSync(d); } catch (_) {}
+        try { await fsp.unlink(d); } catch (_) {}
       }
     }
 
-    // 打开本地缓存副本（不用 readOnly 以允许 SQLite 读取拷贝过来的 WAL 日志）
+    const prevLatestId = state.notifyMeta.latestId;
     const db = new DatabaseSync(WPN_CACHE);
     try {
       const stmt = db.prepare(`
@@ -191,7 +209,6 @@ function sampleWindowsNotifications() {
         let { title, body } = parseToastPayload(r.payload);
         if (!title && !body) continue;
         const info = mapWinAppName(r.appId);
-        // 若首行标题与应用名重复，则把正文首段提为标题，避免界面重复显示
         if (body && title.toLowerCase() === info.app.toLowerCase()) {
           const parts = body.split(' · ');
           title = parts[0] || title;
@@ -211,16 +228,22 @@ function sampleWindowsNotifications() {
       }
       winNotifications = parsed;
       lastWpnMtime = mtime;
+      updateNotifyMeta();
+      if (prevLatestId && state.notifyMeta.latestId && state.notifyMeta.latestId !== prevLatestId) {
+        broadcastSse('notify', state.notifyMeta);
+      }
     } finally {
       db.close();
     }
   } catch (err) {
     console.error('[DeskHub] WPN read error:', err && err.message);
+  } finally {
+    wpnSampling = false;
   }
 }
 
 function addCustomNotification(payload) {
-  const source = String(payload.source || payload.app || payload.from || 'Webhook').trim().slice(0, 20);
+  const source = String(payload.source || payload.app || payload.from || 'Webhook').trim().slice(0, 20) || 'Webhook';
   const title = String(payload.title || payload.subject || source || '新通知').trim().slice(0, 120);
   const body = String(payload.body || payload.content || payload.message || payload.msg || payload.text || '').trim().slice(0, 600);
   const lowSrc = (source + ' ' + title).toLowerCase();
@@ -242,14 +265,14 @@ function addCustomNotification(payload) {
   if (notifyStore.custom.length > 40) notifyStore.custom.length = 40;
   saveNotifyStore();
   updateNotifyMeta();
+  broadcastSse('notify', state.notifyMeta);
   return item;
 }
 
 function getMergedNotifications() {
   const all = [...notifyStore.custom, ...winNotifications]
-    .filter(n => n.ts > notifyStore.clearedBefore)
+    .filter(n => n && n.ts > notifyStore.clearedBefore)
     .sort((a, b) => b.ts - a.ts);
-  // 简单去重（同 source+title+body 5 秒内）
   const out = [];
   for (const n of all) {
     const dup = out.find(x => x.source === n.source && x.title === n.title && x.body === n.body && Math.abs(x.ts - n.ts) < 5000);
@@ -259,54 +282,28 @@ function getMergedNotifications() {
   return out;
 }
 
-// ==================== 主机监控与服务状态 ====================
-const SYSTEM_DRIVE = String(process.env.SystemDrive || 'C:').toUpperCase().replace(/\\+$/, '');
-const DEFAULT_UI_CONFIG = {
-  title: '桌面整合中心',
-  lang: 'auto',
-  theme: 'ocean',
-  clock24h: true,
-  showSeconds: true,
-  showLunar: 'auto',
-  primaryDrive: 'auto',
-  highlightKeywords: ['Claude', 'AI', 'Bot', 'Antigravity'],
-  ignorePeers: [],
-  sunshinePort: 47990,
-  diskWarnGB: 25,
-  diskHotGB: 12,
-  services: { tailscale: 'auto', spacedesk: 'auto', sunshine: 'auto', rdp: 'auto' },
-  quickCities: ['北京', '上海', '广州', '深圳', '杭州', '成都'],
-  customActions: []
-};
-
-function getAuthToken() {
-  return String(process.env.DESK_HUB_TOKEN || '').trim();
-}
-
-function isRequestAuthorized(req, parsedUrl) {
-  const token = getAuthToken();
-  if (!token) return true;
-  const h = String((req.headers && (req.headers['x-deskhub-token'] || req.headers['authorization'])) || '').replace(/^Bearer\s+/i, '').trim();
-  const q = parsedUrl ? String(parsedUrl.searchParams.get('token') || '').trim() : '';
-  return h === token || q === token;
-}
+// ==================== 主机状态与配置管理 ====================
+const SYSTEM_DRIVE = process.platform === 'win32'
+  ? String(process.env.SystemDrive || 'C:').toUpperCase().replace(/\\+$/, '')
+  : '/';
 
 const state = {
-  appVersion: '3.7.0',
+  appVersion: APP_VERSION,
+  platform: process.platform,
   authRequired: !!getAuthToken(),
-  uiConfig: { ...DEFAULT_UI_CONFIG, services: { ...DEFAULT_UI_CONFIG.services }, customActions: [] },
+  uiConfig: normalizeUiConfig(null),
   detected: {
     tailscale: false,
     spacedesk: false,
     sunshine: false,
-    rdp: true,
+    rdp: process.platform === 'win32',
     gpuNvidia: false
   },
   host: {
     hostname: os.hostname(),
     systemDrive: SYSTEM_DRIVE,
-    cpuModel: (os.cpus()[0] && os.cpus()[0].model || 'CPU').trim(),
-    cpuCores: os.cpus().length,
+    cpuModel: ((os.cpus() || [])[0] && os.cpus()[0].model || 'CPU').trim(),
+    cpuCores: (os.cpus() || []).length || 1,
     cpuPercent: 0,
     cpuHistory: [],
     memTotalGB: +(os.totalmem() / 1024 ** 3).toFixed(1),
@@ -341,6 +338,7 @@ const state = {
     fileCount: 0,
     updatedAt: 0
   },
+  widgets: [],
   weather: null,
   media: {
     active: false,
@@ -360,68 +358,6 @@ const state = {
   updatedAt: 0
 };
 
-// ==================== 配置读写与天气定位采样子系统 ====================
-function normalizeUiConfig(raw) {
-  const u = raw && typeof raw === 'object' ? raw : {};
-  const toList = (v, fb) => {
-    if (Array.isArray(v)) return v.map(x => String(x || '').trim()).filter(Boolean).slice(0, 20);
-    if (typeof v === 'string') return v.split(/[,，\s]+/).map(x => x.trim()).filter(Boolean).slice(0, 20);
-    return fb.slice();
-  };
-  const port = parseInt(u.sunshinePort, 10);
-  const warnGB = parseInt(u.diskWarnGB, 10);
-  const hotGB = parseInt(u.diskHotGB, 10);
-  const svc = u.services && typeof u.services === 'object' ? u.services : {};
-  const normSvc = (v) => (v === true || v === false || v === 'auto') ? v : 'auto';
-  const lang = ['auto', 'zh', 'en'].includes(u.lang) ? u.lang : 'auto';
-  const theme = ['ocean', 'oled', 'amber', 'aurora', 'cyber'].includes(u.theme) ? u.theme : 'ocean';
-  const showLunar = (u.showLunar === true || u.showLunar === false || u.showLunar === 'auto') ? u.showLunar : 'auto';
-  const pDrive = (typeof u.primaryDrive === 'string' && /^[A-Z]:$/i.test(u.primaryDrive.trim()))
-    ? u.primaryDrive.trim().toUpperCase()
-    : 'auto';
-  const customActions = Array.isArray(u.customActions)
-    ? u.customActions.slice(0, 6).map((a, idx) => {
-        if (!a || typeof a !== 'object') return null;
-        const type = ['webhook', 'app', 'key', 'url', 'pc-url'].includes(a.type) ? a.type : 'webhook';
-        const label = String(a.label || '').trim().slice(0, 18);
-        const target = String(a.target || '').trim().slice(0, 320);
-        if (!label || !target) return null;
-        return {
-          id: String(a.id || ('act-' + (idx + 1))).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24) || ('act-' + (idx + 1)),
-          icon: String(a.icon || '⚡').trim().slice(0, 4) || '⚡',
-          label,
-          sub: String(a.sub || '').trim().slice(0, 24),
-          type,
-          target,
-          method: String(a.method || 'POST').toUpperCase() === 'GET' ? 'GET' : 'POST',
-          body: String(a.body || '').slice(0, 1024)
-        };
-      }).filter(Boolean)
-    : [];
-  return {
-    title: String(u.title || DEFAULT_UI_CONFIG.title).trim().slice(0, 24) || DEFAULT_UI_CONFIG.title,
-    lang,
-    theme,
-    clock24h: u.clock24h !== false,
-    showSeconds: u.showSeconds !== false,
-    showLunar,
-    primaryDrive: pDrive,
-    highlightKeywords: toList(u.highlightKeywords, DEFAULT_UI_CONFIG.highlightKeywords),
-    ignorePeers: toList(u.ignorePeers, DEFAULT_UI_CONFIG.ignorePeers),
-    sunshinePort: Number.isInteger(port) && port >= 1 && port <= 65535 ? port : DEFAULT_UI_CONFIG.sunshinePort,
-    diskWarnGB: Number.isInteger(warnGB) && warnGB >= 1 && warnGB <= 5000 ? warnGB : DEFAULT_UI_CONFIG.diskWarnGB,
-    diskHotGB: Number.isInteger(hotGB) && hotGB >= 1 && hotGB <= 5000 ? hotGB : DEFAULT_UI_CONFIG.diskHotGB,
-    services: {
-      tailscale: normSvc(svc.tailscale),
-      spacedesk: normSvc(svc.spacedesk),
-      sunshine: normSvc(svc.sunshine),
-      rdp: normSvc(svc.rdp)
-    },
-    quickCities: toList(u.quickCities, DEFAULT_UI_CONFIG.quickCities),
-    customActions
-  };
-}
-
 function loadConfig() {
   try {
     if (fs.existsSync(CONFIG_FILE)) {
@@ -439,15 +375,12 @@ function loadConfig() {
 }
 
 function saveConfig(cfg) {
-  try {
-    fs.writeFileSync(CONFIG_FILE, JSON.stringify(cfg, null, 2), 'utf8');
-  } catch (_) {}
+  writeJsonAtomicSync(CONFIG_FILE, cfg);
 }
 
 let appConfig = loadConfig();
 state.uiConfig = appConfig.ui;
 
-// 启动时优先载入上次成功缓存的天气，避免重启瞬间出现 --°
 try {
   if (fs.existsSync(WEATHER_CACHE_FILE)) {
     const cachedW = JSON.parse(fs.readFileSync(WEATHER_CACHE_FILE, 'utf8'));
@@ -455,13 +388,39 @@ try {
   }
 } catch (_) {}
 
+const widgetFetcher = createWidgetFetcher({ selfPort: PORT });
+
+async function refreshWidgets(force = false) {
+  const list = (appConfig.ui && appConfig.ui.customWidgets) || [];
+  if (!list.length) {
+    state.widgets = [];
+    return [];
+  }
+  const vals = await widgetFetcher.evaluateWidgets(list, force);
+  state.widgets = vals;
+  return vals;
+}
+
+const hostPlatform = createHostPlatform({
+  agentScriptPath: HOST_AGENT_SCRIPT,
+  coverFilePath: COVER_FILE,
+  onMediaUpdate: (mediaObj) => {
+    const prevKey = `${state.media.playing}|${state.media.title}|${state.media.coverVer}`;
+    state.media = mediaObj;
+    const nextKey = `${mediaObj.playing}|${mediaObj.title}|${mediaObj.coverVer}`;
+    if (prevKey !== nextKey) {
+      broadcastSse('media', mediaObj);
+    }
+  }
+});
+
 async function fetchJsonWithTimeout(url, timeoutMs = 10000) {
   const c = new AbortController();
   const t = setTimeout(() => c.abort(), timeoutMs);
   try {
     const r = await fetch(url, {
       signal: c.signal,
-      headers: { 'User-Agent': 'DeskHub/2.0' }
+      headers: { 'User-Agent': 'DeskHub/3.8' }
     });
     if (!r.ok) throw new Error('HTTP ' + r.status);
     return await r.json();
@@ -470,68 +429,13 @@ async function fetchJsonWithTimeout(url, timeoutMs = 10000) {
   }
 }
 
-function mapWmoWeather(code, isDay) {
-  const c = Number(code);
-  const night = isDay === 0;
-  if (c === 0) return { text: night ? '晴夜' : '晴朗', icon: night ? '🌙' : '☀️' };
-  if (c === 1) return { text: '大部晴朗', icon: night ? '🌙' : '🌤️' };
-  if (c === 2) return { text: '多云', icon: night ? '☁️' : '⛅' };
-  if (c === 3) return { text: '阴天', icon: '☁️' };
-  if (c === 45 || c === 48) return { text: '有雾', icon: '🌫️' };
-  if (c >= 51 && c <= 55) return { text: c === 51 ? '微雨' : '细雨', icon: '🌦️' };
-  if (c === 56 || c === 57) return { text: '冻毛毛雨', icon: '🌧️' };
-  if (c === 61) return { text: '小雨', icon: '🌧️' };
-  if (c === 63) return { text: '中雨', icon: '🌧️' };
-  if (c === 65) return { text: '大雨', icon: '⛈️' };
-  if (c === 66 || c === 67) return { text: '冻雨', icon: '🌧️' };
-  if (c >= 71 && c <= 77) return { text: c === 71 ? '小雪' : '降雪', icon: '❄️' };
-  if (c >= 80 && c <= 82) return { text: '阵雨', icon: '🌦️' };
-  if (c === 85 || c === 86) return { text: '阵雪', icon: '🌨️' };
-  if (c >= 95) return { text: '雷阵雨', icon: '⛈️' };
-  return { text: '多云', icon: '⛅' };
-}
-
-async function resolveAutoLocation() {
-  try {
-    const g = await fetchJsonWithTimeout('http://ip-api.com/json/?lang=zh-CN', 4500);
-    if (g && g.status === 'success' && typeof g.lat === 'number' && typeof g.lon === 'number') {
-      const city = String(g.city || g.regionName || '本地').replace(/市$/, '');
-      return { city, lat: g.lat, lon: g.lon };
-    }
-  } catch (_) {}
-  try {
-    const g2 = await fetchJsonWithTimeout('https://ipwho.is/', 4500);
-    if (g2 && g2.success && typeof g2.latitude === 'number') {
-      return { city: g2.city || '本地', lat: g2.latitude, lon: g2.longitude };
-    }
-  } catch (_) {}
-  return null;
-}
-
-async function geocodeCity(name) {
-  const q = String(name || '').trim();
-  if (!q) return null;
-  const u = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(q)}&count=5&language=zh&format=json`;
-  const data = await fetchJsonWithTimeout(u, 5500);
-  if (data && Array.isArray(data.results) && data.results.length) {
-    // 优先匹配中国城市
-    const cn = data.results.find(r => r.country_code === 'CN') || data.results[0];
-    return {
-      city: String(cn.name || q).replace(/市$/, ''),
-      lat: cn.latitude,
-      lon: cn.longitude
-    };
-  }
-  return null;
-}
-
 async function sampleWeather(forceGeo = false) {
   try {
     if (!appConfig.weather) appConfig.weather = { auto: true, city: '', lat: null, lon: null };
     const wCfg = appConfig.weather;
 
     if (wCfg.auto && (forceGeo || wCfg.lat == null || wCfg.lon == null)) {
-      const loc = await resolveAutoLocation();
+      const loc = await resolveAutoLocation(fetchJsonWithTimeout);
       if (loc) {
         wCfg.city = loc.city;
         wCfg.lat = loc.lat;
@@ -539,8 +443,7 @@ async function sampleWeather(forceGeo = false) {
         saveConfig(appConfig);
       }
     }
-
-    if (wCfg.lat == null || wCfg.lon == null) return;
+    if (wCfg.lat == null || wCfg.lon == null) return false;
 
     const u = `https://api.open-meteo.com/v1/forecast?latitude=${wCfg.lat}&longitude=${wCfg.lon}`
       + `&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,is_day`
@@ -566,7 +469,7 @@ async function sampleWeather(forceGeo = false) {
         isDay: cur.is_day !== 0,
         updatedAt: Date.now()
       };
-      try { fs.writeFileSync(WEATHER_CACHE_FILE, JSON.stringify(state.weather), 'utf8'); } catch (_) {}
+      writeJsonAtomicSync(WEATHER_CACHE_FILE, state.weather);
       return true;
     }
   } catch (err) {
@@ -584,9 +487,8 @@ function updateNotifyMeta() {
   };
 }
 
-let prevCpuTimes = getCpuTotals();
 function getCpuTotals() {
-  const cpus = os.cpus();
+  const cpus = os.cpus() || [];
   let idle = 0, total = 0;
   for (const c of cpus) {
     for (const k of Object.keys(c.times)) total += c.times[k];
@@ -595,6 +497,7 @@ function getCpuTotals() {
   return { idle, total };
 }
 
+let prevCpuTimes = getCpuTotals();
 function sampleCpuMem() {
   const now = getCpuTotals();
   const dTotal = now.total - prevCpuTimes.total;
@@ -605,9 +508,9 @@ function sampleCpuMem() {
   state.host.cpuHistory.push(pct);
   if (state.host.cpuHistory.length > 24) state.host.cpuHistory.shift();
 
-  const total = os.totalmem();
+  const total = os.totalmem() || 1;
   const free = os.freemem();
-  const used = total - free;
+  const used = Math.max(0, total - free);
   state.host.memTotalGB = +(total / 1024 ** 3).toFixed(1);
   state.host.memUsedGB = +(used / 1024 ** 3).toFixed(1);
   state.host.memFreeGB = +(free / 1024 ** 3).toFixed(1);
@@ -617,54 +520,21 @@ function sampleCpuMem() {
 }
 
 function sampleDisks() {
-  const list = [];
-  for (let code = 65; code <= 90; code++) {
-    const d = String.fromCharCode(code) + ':';
-    try {
-      const s = fs.statfsSync(d + '\\');
-      const total = Number(s.blocks) * Number(s.bsize);
-      const free = Number(s.bavail) * Number(s.bsize);
-      if (total > 0) {
-        const used = Math.max(0, total - free);
-        list.push({
-          drive: d,
-          isSystem: d === SYSTEM_DRIVE,
-          totalGB: +(total / 1024 ** 3).toFixed(1),
-          freeGB: +(free / 1024 ** 3).toFixed(1),
-          usedGB: +(used / 1024 ** 3).toFixed(1),
-          percent: Math.round((used / total) * 100)
-        });
-      }
-    } catch (_) {}
-  }
-  list.sort((a, b) => (b.isSystem - a.isSystem) || a.drive.localeCompare(b.drive));
-  state.host.disks = list;
+  state.host.disks = hostPlatform.sampleDisks(SYSTEM_DRIVE);
 }
 
-// 零依赖低开销实时网络收发速率采集（原生 netstat -e，处理 Windows 32 位计数器回绕）
 let prevNetSample = null;
 async function sampleNet() {
-  const res = await runExec('netstat.exe', ['-e'], 2500);
-  if (!res.ok || !res.stdout) return;
-  const lines = res.stdout.split(/\r?\n/);
-  let rx = null, tx = null;
-  for (const line of lines) {
-    const m = line.match(/(?:Bytes|字节)\s+(\d+)\s+(\d+)/i);
-    if (m) { rx = Number(m[1]); tx = Number(m[2]); break; }
-  }
-  if (rx === null) {
-    for (const line of lines) {
-      const m = line.match(/^\S[^\d]*\s+(\d{4,})\s+(\d{4,})\s*$/);
-      if (m) { rx = Number(m[1]); tx = Number(m[2]); break; }
-    }
-  }
-  if (rx === null || tx === null || !Number.isFinite(rx) || !Number.isFinite(tx)) return;
+  const cur = await hostPlatform.readNetByteTotals();
+  if (!cur) return;
   const now = Date.now();
   if (prevNetSample) {
     const dt = (now - prevNetSample.ts) / 1000;
     if (dt >= 0.5 && dt <= 30) {
-      const dRx = rx >= prevNetSample.rx ? (rx - prevNetSample.rx) : (0x100000000 - prevNetSample.rx + rx);
-      const dTx = tx >= prevNetSample.tx ? (tx - prevNetSample.tx) : (0x100000000 - prevNetSample.tx + tx);
+      let dRx = cur.rx - prevNetSample.rx;
+      let dTx = cur.tx - prevNetSample.tx;
+      if (dRx < 0) dRx = cur.wrap32 ? (0x100000000 - prevNetSample.rx + cur.rx) : 0;
+      if (dTx < 0) dTx = cur.wrap32 ? (0x100000000 - prevNetSample.tx + cur.tx) : 0;
       const rxBps = Math.max(0, Math.round(dRx / dt));
       const txBps = Math.max(0, Math.round(dTx / dt));
       state.host.net.rxBps = rxBps;
@@ -673,10 +543,10 @@ async function sampleNet() {
       if (state.host.net.history.length > 24) state.host.net.history.shift();
     }
   }
-  prevNetSample = { rx, tx, ts: now };
+  prevNetSample = { rx: cur.rx, tx: cur.tx, ts: now };
 }
 
-let nvidiaSmiState = null; // null: 未探测, true: 可用, false: 不可用
+let nvidiaSmiState = null;
 let fallbackGpuMeta = null;
 let fallbackGpuChecked = false;
 let fallbackGpuTick = 0;
@@ -684,32 +554,44 @@ let fallbackGpuTick = 0;
 async function detectFallbackGpuOnce() {
   if (fallbackGpuChecked) return;
   fallbackGpuChecked = true;
-  const ps = `
+  if (hostPlatform.isWin) {
+    const ps = `
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $gpus = Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Where-Object {
   $_.Name -and $_.Name -notmatch 'spacedesk|Microsoft Basic|Virtual|Parsec|Oray|DisplayLink'
 } | Select-Object Name, AdapterRAM, DriverVersion
 $gpus | ConvertTo-Json -Compress
 `;
-  const res = await runExec('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], 4500);
-  if (!res.ok || !res.stdout.trim()) return;
-  try {
-    const raw = JSON.parse(res.stdout.trim());
-    const arr = Array.isArray(raw) ? raw : [raw];
-    // 优先独显 (AMD Radeon / NVIDIA / Intel Arc)，其次核显
-    const pick = arr.find(g => /NVIDIA|RTX|GTX|Radeon\s+RX|Intel.*Arc/i.test(g.Name || '')) || arr[0];
-    if (pick && pick.Name) {
-      const ramBytes = Number(pick.AdapterRAM || 0);
-      const vramGB = ramBytes > 0 ? +(ramBytes / 1024 ** 3).toFixed(1) : null;
-      const vendor = /AMD|Radeon/i.test(pick.Name) ? 'AMD' : /Intel/i.test(pick.Name) ? 'Intel' : /NVIDIA/i.test(pick.Name) ? 'NVIDIA' : 'GPU';
-      fallbackGpuMeta = { name: String(pick.Name).trim(), vendor, memTotalGB: vramGB };
+    const res = await hostPlatform.runExec('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], 4500);
+    if (!res.ok || !res.stdout.trim()) return;
+    try {
+      const raw = JSON.parse(res.stdout.trim());
+      const arr = Array.isArray(raw) ? raw : [raw];
+      const pick = arr.find(g => /NVIDIA|RTX|GTX|Radeon\s+RX|Intel.*Arc/i.test(g.Name || '')) || arr[0];
+      if (pick && pick.Name) {
+        const ramBytes = Number(pick.AdapterRAM || 0);
+        const vramGB = ramBytes > 0 ? +(ramBytes / 1024 ** 3).toFixed(1) : null;
+        const vendor = /AMD|Radeon/i.test(pick.Name) ? 'AMD' : /Intel/i.test(pick.Name) ? 'Intel' : /NVIDIA/i.test(pick.Name) ? 'NVIDIA' : 'GPU';
+        fallbackGpuMeta = { name: String(pick.Name).trim(), vendor, memTotalGB: vramGB };
+      }
+    } catch (_) {}
+  } else if (hostPlatform.isMac) {
+    const res = await hostPlatform.runExec('system_profiler', ['SPDisplaysDataType', '-json'], 4500);
+    if (res.ok && res.stdout.trim()) {
+      try {
+        const j = JSON.parse(res.stdout);
+        const g = (j.SPDisplaysDataType || [])[0];
+        if (g && g.sppci_model) {
+          fallbackGpuMeta = { name: String(g.sppci_model).trim(), vendor: 'Apple', memTotalGB: null };
+        }
+      } catch (_) {}
     }
-  } catch (_) {}
+  }
 }
 
 async function sampleGpu() {
   if (nvidiaSmiState !== false) {
-    const res = await runExec('nvidia-smi', [
+    const res = await hostPlatform.runExec('nvidia-smi', [
       '--query-gpu=name,temperature.gpu,utilization.gpu,memory.used,memory.total,power.draw',
       '--format=csv,noheader,nounits'
     ], 3000);
@@ -740,7 +622,6 @@ async function sampleGpu() {
     }
   }
 
-  // 非 NVIDIA 显卡（AMD / Intel 独显或核显）优雅降级：识别型号并每 ~9 秒采集一次 DirectX 3D 占用
   await detectFallbackGpuOnce();
   if (!fallbackGpuMeta) return;
   if (fallbackGpuTick > 0 && (fallbackGpuTick % 3 !== 0)) {
@@ -748,15 +629,7 @@ async function sampleGpu() {
     return;
   }
   fallbackGpuTick++;
-  let utilPct = null;
-  const rUtil = await runExec('powershell.exe', [
-    '-NoProfile', '-NonInteractive', '-Command',
-    '$s=(Get-Counter "\\GPU Engine(*engtype_3D)\\Utilization Percentage" -ErrorAction SilentlyContinue).CounterSamples; if($s){ [Math]::Round(($s | Measure-Object CookedValue -Sum).Sum) }'
-  ], 3500);
-  if (rUtil.ok && rUtil.stdout.trim() !== '') {
-    const n = parseInt(rUtil.stdout.trim(), 10);
-    if (Number.isFinite(n)) utilPct = Math.max(0, Math.min(100, n));
-  }
+  const utilPct = await hostPlatform.sampleWinFallbackGpuUtil();
   state.host.gpu = {
     name: fallbackGpuMeta.name,
     vendor: fallbackGpuMeta.vendor,
@@ -776,7 +649,7 @@ async function sampleTailscale() {
     tailscaleMissCount++;
     return;
   }
-  const res = await runExec('tailscale', ['status', '--json'], 4000);
+  const res = await hostPlatform.runExec('tailscale', ['status', '--json'], 4000);
   if (!res.ok || !res.stdout.trim()) {
     tailscaleMissCount++;
     state.services.tailscale = false;
@@ -791,7 +664,7 @@ async function sampleTailscale() {
     const self = data.Self ? {
       name: data.Self.HostName,
       ip: (data.Self.TailscaleIPs && data.Self.TailscaleIPs[0]) || '',
-      os: data.Self.OS || 'windows',
+      os: data.Self.OS || process.platform,
       online: true,
       mode: '本机'
     } : null;
@@ -824,30 +697,18 @@ async function sampleTailscale() {
 }
 
 async function sampleServices() {
-  const ps = `
-$s1 = [bool](Get-Process -Name sunshine,sunshinesvc -ErrorAction SilentlyContinue)
-$sdSvc = Get-Service spacedeskService -ErrorAction SilentlyContinue
-$s2 = ($sdSvc -and $sdSvc.Status -eq 'Running')
-$rdpSvc = Get-Service TermService -ErrorAction SilentlyContinue
-$s3 = ($rdpSvc -and $rdpSvc.Status -eq 'Running')
-$d1 = [bool]($s1 -or (Get-Service SunshineService -ErrorAction SilentlyContinue) -or (Test-Path "$env:ProgramFiles\\Sunshine\\sunshine.exe"))
-$d2 = [bool]$sdSvc
-$d3 = [bool]$rdpSvc
-Write-Output "$s1,$s2,$s3,$d1,$d2,$d3"
-`;
-  const res = await runExec('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], 4000);
-  if (res.ok && res.stdout.trim()) {
-    const vals = res.stdout.trim().split(',').map(v => v.trim().toLowerCase() === 'true');
-    state.services.sunshine = !!vals[0];
-    state.services.spacedesk = !!vals[1];
-    state.services.rdp = !!vals[2];
-    state.detected.sunshine = !!vals[3];
-    state.detected.spacedesk = !!vals[4];
-    state.detected.rdp = !!vals[5];
+  const r = await hostPlatform.sampleServices();
+  if (r) {
+    state.services.sunshine = !!r.services.sunshine;
+    state.services.spacedesk = !!r.services.spacedesk;
+    state.services.rdp = !!r.services.rdp;
+    state.detected.sunshine = !!r.detected.sunshine;
+    state.detected.spacedesk = !!r.detected.spacedesk;
+    state.detected.rdp = !!r.detected.rdp;
   }
 }
 
-// ==================== 局域网 / Tailscale 地址发现与离线扫码页 ====================
+// ==================== 局域网 / Tailscale 地址发现与扫码页 ====================
 function getNetworkUrls() {
   const ifaces = os.networkInterfaces();
   const lanList = [];
@@ -929,72 +790,6 @@ function renderQrConnectPage() {
 </body></html>`;
 }
 
-// ==================== 实时媒体播放与专辑封面采集 (Windows SMTC) ====================
-let mediaChild = null;
-function startMediaWatcher() {
-  if (!fs.existsSync(MEDIA_WATCHER)) return;
-  try {
-    const child = spawn('powershell.exe', [
-      '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
-      '-File', MEDIA_WATCHER,
-      '-ParentPid', String(process.pid),
-      '-CoverPath', COVER_FILE
-    ], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
-    mediaChild = child;
-
-    let buf = '';
-    child.stdout.setEncoding('utf8');
-    child.stdout.on('data', (chunk) => {
-      buf += chunk;
-      let idx;
-      while ((idx = buf.indexOf('\n')) >= 0) {
-        const line = buf.slice(0, idx).trim();
-        buf = buf.slice(idx + 1);
-        if (line.startsWith('__MEDIA__:')) {
-          try {
-            const obj = JSON.parse(line.slice(10));
-            state.media = obj;
-          } catch (_) {}
-        }
-      }
-    });
-
-    child.on('exit', () => {
-      if (mediaChild === child) {
-        mediaChild = null;
-        setTimeout(startMediaWatcher, 5000);
-      }
-    });
-  } catch (_) {}
-}
-
-process.on('exit', () => {
-  if (mediaChild) { try { mediaChild.kill(); } catch (_) {} }
-});
-
-// 启动采样任务
-sampleCpuMem();
-sampleDisks();
-sampleNet();
-sampleWindowsNotifications();
-updateNotifyMeta();
-sampleGpu();
-sampleTailscale();
-sampleServices();
-sampleWeather().then(ok => {
-  if (!ok) setTimeout(() => sampleWeather(false), 20000);
-});
-startMediaWatcher();
-
-setInterval(sampleCpuMem, 2000);
-setInterval(sampleNet, 3000);
-setInterval(() => { sampleWindowsNotifications(); updateNotifyMeta(); }, 2500);
-setInterval(sampleGpu, 3000);
-setInterval(sampleServices, 6000);
-setInterval(sampleTailscale, 8000);
-setInterval(sampleDisks, 15000);
-setInterval(() => sampleWeather(false), 15 * 60 * 1000);
-
 // 读写备忘录
 function readNotes() {
   try {
@@ -1007,156 +802,39 @@ function readNotes() {
 
 function writeNotes(text) {
   const obj = { text: String(text || '').slice(0, 8000), updatedAt: Date.now() };
-  fs.writeFileSync(NOTES_FILE, JSON.stringify(obj, null, 2), 'utf8');
+  writeJsonAtomicSync(NOTES_FILE, obj);
   return obj;
 }
 
-function readJsonBody(req) {
-  return new Promise((resolve) => {
-    let raw = '';
-    req.on('data', chunk => {
-      raw += chunk;
-      if (raw.length > 64 * 1024) req.destroy();
-    });
-    req.on('end', () => {
-      if (!raw) return resolve({});
-      try { return resolve(JSON.parse(raw)); }
-      catch (_) {
-        // 兼容 x-www-form-urlencoded 或纯文本推送
-        const params = new URLSearchParams(raw);
-        if (params.has('title') || params.has('content') || params.has('msg') || params.has('body') || params.has('text')) {
-          const obj = {};
-          for (const [k, v] of params.entries()) obj[k] = v;
-          return resolve(obj);
-        }
-        return resolve({ body: raw });
-      }
-    });
-    req.on('error', () => resolve({}));
-  });
-}
-
-async function sendVirtualKey(vkHex) {
-  const ps = `
-Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class K { [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo); }'
-[K]::keybd_event(${vkHex}, 0, 0, [UIntPtr]::Zero)
-[K]::keybd_event(${vkHex}, 0, 2, [UIntPtr]::Zero)
-`;
-  return runExec('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], 4000);
-}
-
-async function executeCustomAction(actionId) {
-  const list = (appConfig.ui && Array.isArray(appConfig.ui.customActions)) ? appConfig.ui.customActions : [];
-  const act = list.find(a => a.id === actionId);
-  if (!act) return { ok: false, msg: '未找到该自定义操作' };
-
-  if (act.type === 'url') {
-    return { ok: true, msg: '已打开链接: ' + act.label, openUrl: act.target };
-  }
-
-  if (act.type === 'pc-url') {
-    return openPcUrl(act.target, act.label);
-  }
-
-  if (act.type === 'key') {
-    const k = act.target.toLowerCase();
-    if (k === 'snip') {
-      await runExec('explorer.exe', ['ms-screenclip:'], 3000);
-      return { ok: true, msg: '已唤起 Windows 截图工具' };
-    }
-    if (k === 'sound-settings') {
-      await runExec('explorer.exe', ['ms-settings:sound'], 3000);
-      return { ok: true, msg: '已打开 Windows 声音输出设置' };
-    }
-    if (k === 'calc') {
-      await runExec('explorer.exe', ['calculator:'], 3000);
-      return { ok: true, msg: '已打开计算器' };
-    }
-    if (k === 'taskmgr') {
-      await runExec('explorer.exe', ['taskmgr.exe'], 3000);
-      return { ok: true, msg: '已打开任务管理器' };
-    }
-    const vkMap = {
-      'vol-mute': '0xAD', 'vol-down': '0xAE', 'vol-up': '0xAF',
-      'media-next': '0xB0', 'media-prev': '0xB1', 'media-playpause': '0xB3'
-    };
-    if (vkMap[k]) {
-      await sendVirtualKey(vkMap[k]);
-      return { ok: true, msg: '已执行: ' + act.label };
-    }
-    return { ok: false, msg: '不支持的快捷指令: ' + act.target };
-  }
-
-  if (act.type === 'app') {
-    const target = String(act.target || '').trim();
-    if (!target || /[&|;<>`$\r\n]/.test(target)) {
-      return { ok: false, msg: '路径包含非法字符，已拒绝执行' };
-    }
-    // 使用 explorer.exe 直接拉起应用路径或协议 URI，完全不经过 cmd shell 解析
-    execFile('explorer.exe', [target], { windowsHide: true }, () => {});
-    return { ok: true, msg: '已在主机启动: ' + act.label };
-  }
-
-  if (act.type === 'webhook') {
-    let parsed;
-    try { parsed = new URL(act.target); } catch (_) { return { ok: false, msg: 'Webhook URL 格式无效' }; }
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      return { ok: false, msg: '仅支持 http/https Webhook' };
-    }
-    if (parsed.hostname === '169.254.169.254') {
-      return { ok: false, msg: '已阻止访问保留地址' };
-    }
-    const c = new AbortController();
-    const timer = setTimeout(() => c.abort(), 6000);
-    try {
-      const opts = { method: act.method === 'GET' ? 'GET' : 'POST', signal: c.signal, headers: {} };
-      if (opts.method === 'POST' && act.body) {
-        opts.body = act.body;
-        opts.headers['Content-Type'] = act.body.trim().startsWith('{') ? 'application/json' : 'text/plain; charset=utf-8';
-      }
-      const r = await fetch(act.target, opts);
-      return { ok: r.ok, msg: r.ok ? (`已触发 ${act.label} (HTTP ${r.status})`) : (`触发失败 (HTTP ${r.status})`) };
-    } catch (e) {
-      return { ok: false, msg: 'Webhook 请求失败: ' + (e && e.message || 'timeout') };
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-  return { ok: false, msg: '未知操作类型' };
-}
-
-// ==================== 安全网页与白名单应用启动器（仅走 explorer.exe，防 Shell 注入） ====================
+// ==================== 安全网页、白名单应用与自定义宏执行器 ====================
 const SAFE_PC_APP_MAP = {
-  // Windows 内置工具
-  'calc': { target: 'calculator:', label: '计算器' },
-  'calculator': { target: 'calculator:', label: '计算器' },
-  '计算器': { target: 'calculator:', label: '计算器' },
+  'calc': { target: hostPlatform.isMac ? '/System/Applications/Calculator.app' : 'calculator:', label: '计算器' },
+  'calculator': { target: hostPlatform.isMac ? '/System/Applications/Calculator.app' : 'calculator:', label: '计算器' },
+  '计算器': { target: hostPlatform.isMac ? '/System/Applications/Calculator.app' : 'calculator:', label: '计算器' },
   'snip': { target: 'ms-screenclip:', label: '截图工具' },
   'screenshot': { target: 'ms-screenclip:', label: '截图工具' },
   '截图': { target: 'ms-screenclip:', label: '截图工具' },
   '截图工具': { target: 'ms-screenclip:', label: '截图工具' },
-  'taskmgr': { target: 'taskmgr.exe', label: '任务管理器' },
-  '任务管理器': { target: 'taskmgr.exe', label: '任务管理器' },
+  'taskmgr': { target: hostPlatform.isMac ? '/System/Applications/Utilities/Activity Monitor.app' : 'taskmgr.exe', label: '任务管理器' },
+  '任务管理器': { target: hostPlatform.isMac ? '/System/Applications/Utilities/Activity Monitor.app' : 'taskmgr.exe', label: '任务管理器' },
   'sound': { target: 'ms-settings:sound', label: '声音设置' },
   '声音设置': { target: 'ms-settings:sound', label: '声音设置' },
   '音频设置': { target: 'ms-settings:sound', label: '声音设置' },
   'settings': { target: 'ms-settings:', label: '系统设置' },
   '系统设置': { target: 'ms-settings:', label: '系统设置' },
   '设置': { target: 'ms-settings:', label: '系统设置' },
-  'notepad': { target: 'notepad.exe', label: '记事本' },
-  '记事本': { target: 'notepad.exe', label: '记事本' },
-  'explorer': { target: 'explorer.exe', label: '文件资源管理器' },
-  '文件资源管理器': { target: 'explorer.exe', label: '文件资源管理器' },
-  '资源管理器': { target: 'explorer.exe', label: '文件资源管理器' },
-  '此电脑': { target: 'explorer.exe', label: '文件资源管理器' },
-  // 常见桌面协议 / 浏览器
+  'notepad': { target: hostPlatform.isMac ? '/System/Applications/Notes.app' : 'notepad.exe', label: '记事本' },
+  '记事本': { target: hostPlatform.isMac ? '/System/Applications/Notes.app' : 'notepad.exe', label: '记事本' },
+  'explorer': { target: hostPlatform.isMac ? os.homedir() : 'explorer.exe', label: '文件资源管理器' },
+  '文件资源管理器': { target: hostPlatform.isMac ? os.homedir() : 'explorer.exe', label: '文件资源管理器' },
+  '资源管理器': { target: hostPlatform.isMac ? os.homedir() : 'explorer.exe', label: '文件资源管理器' },
+  '此电脑': { target: hostPlatform.isMac ? os.homedir() : 'explorer.exe', label: '文件资源管理器' },
   'edge': { target: 'msedge.exe', label: 'Edge 浏览器' },
-  '浏览器': { target: 'msedge.exe', label: 'Edge 浏览器' },
+  '浏览器': { target: hostPlatform.isMac ? 'https://www.bing.com' : 'msedge.exe', label: '浏览器' },
   'muse': { target: 'hatch:', label: 'Muse' },
   'steam': { target: 'steam://open/main', label: 'Steam' },
   'vscode': { target: 'vscode://', label: 'VS Code' },
   'code': { target: 'vscode://', label: 'VS Code' },
-  // 常用安全网站快捷别名
   'bilibili': { target: 'https://www.bilibili.com', label: 'B 站' },
   'b站': { target: 'https://www.bilibili.com', label: 'B 站' },
   '哔哩哔哩': { target: 'https://www.bilibili.com', label: 'B 站' },
@@ -1194,9 +872,77 @@ function openPcUrl(rawUrl, label = '') {
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     return { ok: false, msg: '安全限制：仅允许在电脑浏览器打开 http/https 网址' };
   }
-  // 直接交由 explorer.exe 唤起默认浏览器，完全不经过 cmd/powershell 解释器
-  execFile('explorer.exe', [parsed.toString()], { windowsHide: true }, () => {});
+  hostPlatform.openExternalTarget(parsed.toString());
   return { ok: true, msg: label ? `已在电脑打开 ${label}` : `已在电脑浏览器打开 ${parsed.hostname}`, url: parsed.toString() };
+}
+
+async function executeCustomAction(actionId) {
+  const list = (appConfig.ui && Array.isArray(appConfig.ui.customActions)) ? appConfig.ui.customActions : [];
+  const act = list.find(a => a.id === actionId);
+  if (!act) return { ok: false, msg: '未找到该自定义操作' };
+
+  if (act.type === 'url') {
+    return { ok: true, msg: '已打开链接: ' + act.label, openUrl: act.target };
+  }
+
+  if (act.type === 'pc-url') {
+    return openPcUrl(act.target, act.label);
+  }
+
+  if (act.type === 'key') {
+    const k = act.target.toLowerCase();
+    if (k === 'snip') {
+      hostPlatform.openExternalTarget('ms-screenclip:');
+      return { ok: true, msg: '已唤起截图工具' };
+    }
+    if (k === 'sound-settings') {
+      hostPlatform.openExternalTarget('ms-settings:sound');
+      return { ok: true, msg: '已打开声音输出设置' };
+    }
+    if (k === 'calc') {
+      hostPlatform.openExternalTarget(SAFE_PC_APP_MAP.calc.target);
+      return { ok: true, msg: '已打开计算器' };
+    }
+    if (k === 'taskmgr') {
+      hostPlatform.openExternalTarget(SAFE_PC_APP_MAP.taskmgr.target);
+      return { ok: true, msg: '已打开任务管理器' };
+    }
+    if (['vol-mute', 'vol-down', 'vol-up', 'media-next', 'media-prev', 'media-playpause'].includes(k)) {
+      await hostPlatform.sendMediaOrVolumeKey(k);
+      return { ok: true, msg: '已执行: ' + act.label };
+    }
+    return { ok: false, msg: '不支持的快捷指令: ' + act.target };
+  }
+
+  if (act.type === 'app') {
+    if (!isSafeAppTarget(act.target)) {
+      return { ok: false, msg: '安全限制：应用路径包含非法字符或远程 UNC 共享，已拒绝执行' };
+    }
+    hostPlatform.openExternalTarget(act.target);
+    return { ok: true, msg: '已在主机启动: ' + act.label };
+  }
+
+  if (act.type === 'webhook') {
+    const urlCheck = validateExternalHttpUrl(act.target, { selfPort: PORT, allowLocalhost: true });
+    if (!urlCheck.ok) return { ok: false, msg: urlCheck.msg };
+
+    const c = new AbortController();
+    const timer = setTimeout(() => c.abort(), 6000);
+    try {
+      const opts = { method: act.method === 'GET' ? 'GET' : 'POST', signal: c.signal, headers: {} };
+      if (opts.method === 'POST' && act.body) {
+        opts.body = act.body;
+        opts.headers['Content-Type'] = act.body.trim().startsWith('{') ? 'application/json' : 'text/plain; charset=utf-8';
+      }
+      const r = await fetch(urlCheck.url, opts);
+      return { ok: r.ok, msg: r.ok ? (`已触发 ${act.label} (HTTP ${r.status})`) : (`触发失败 (HTTP ${r.status})`) };
+    } catch (e) {
+      return { ok: false, msg: 'Webhook 请求失败: ' + (e && e.message || 'timeout') };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return { ok: false, msg: '未知操作类型' };
 }
 
 async function launchPcApp(rawAlias) {
@@ -1206,7 +952,6 @@ async function launchPcApp(rawAlias) {
   }
   const low = alias.toLowerCase();
 
-  // 1) 优先匹配用户自己在设置中配置好的自定义快捷宏（按 id 或名称）
   const customList = (appConfig.ui && Array.isArray(appConfig.ui.customActions)) ? appConfig.ui.customActions : [];
   const customHit = customList.find(a =>
     a && (String(a.id || '').toLowerCase() === low || String(a.label || '').trim().toLowerCase() === low)
@@ -1215,7 +960,6 @@ async function launchPcApp(rawAlias) {
     return await executeCustomAction(customHit.id);
   }
 
-  // 2) 匹配内置安全白名单应用/系统工具
   const entry = SAFE_PC_APP_MAP[low] || SAFE_PC_APP_MAP[alias];
   if (!entry) {
     return { ok: false, msg: `未在安全白名单中找到「${alias}」，可在 Desk Hub 设置中添加自定义快捷按钮后调用` };
@@ -1223,7 +967,7 @@ async function launchPcApp(rawAlias) {
   if (/^https?:\/\//i.test(entry.target)) {
     return openPcUrl(entry.target, entry.label);
   }
-  execFile('explorer.exe', [entry.target], { windowsHide: true }, () => {});
+  hostPlatform.openExternalTarget(entry.target);
   return { ok: true, msg: `已在电脑打开 ${entry.label}` };
 }
 
@@ -1237,54 +981,51 @@ async function handleAction(action) {
   }
   switch (actStr) {
     case 'media-playpause':
-      await sendVirtualKey('0xB3');
+      await hostPlatform.sendMediaOrVolumeKey('media-playpause');
       return { ok: true, msg: '已切换播放/暂停' };
     case 'media-next':
-      await sendVirtualKey('0xB0');
+      await hostPlatform.sendMediaOrVolumeKey('media-next');
       return { ok: true, msg: '已切下一曲' };
     case 'media-prev':
-      await sendVirtualKey('0xB1');
+      await hostPlatform.sendMediaOrVolumeKey('media-prev');
       return { ok: true, msg: '已切上一曲' };
     case 'vol-up':
-      await sendVirtualKey('0xAF');
-      await sendVirtualKey('0xAF');
+      await hostPlatform.sendMediaOrVolumeKey('vol-up');
       return { ok: true, msg: '音量已调大' };
     case 'vol-down':
-      await sendVirtualKey('0xAE');
-      await sendVirtualKey('0xAE');
+      await hostPlatform.sendMediaOrVolumeKey('vol-down');
       return { ok: true, msg: '音量已调小' };
     case 'vol-mute':
-      await sendVirtualKey('0xAD');
+      await hostPlatform.sendMediaOrVolumeKey('vol-mute');
       return { ok: true, msg: '已切换静音' };
     case 'spacedesk-toggle': {
+      if (!hostPlatform.isWin) return { ok: false, msg: 'Spacedesk 仅支持 Windows 主机' };
       const targetStart = !state.services.spacedesk;
       const ps = targetStart ? 'Start-Service spacedeskService' : 'Stop-Service spacedeskService';
-      const r = await runExec('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], 6000);
+      const r = await hostPlatform.runExec('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], 6000);
       await sampleServices();
       return {
         ok: r.ok,
         msg: r.ok ? (state.services.spacedesk ? 'Spacedesk 副屏服务已启动' : 'Spacedesk 副屏服务已停止') : ('操作失败: ' + r.stderr.trim())
       };
     }
-    case 'display-off': {
-      const ps = `
-Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class D { [DllImport("user32.dll")] public static extern int SendMessage(int hWnd, int hMsg, int wParam, int lParam); }'
-[D]::SendMessage(-1, 0x0112, 0xF170, 2) | Out-Null
-`;
-      await runExec('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], 4000);
-      return { ok: true, msg: '已熄灭主力机显示器（动键鼠即亮）' };
-    }
-    case 'lock-pc': {
-      await runExec('rundll32.exe', ['user32.dll,LockWorkStation'], 3000);
-      return { ok: true, msg: '主力机已锁屏' };
-    }
+    case 'display-off':
+      return await hostPlatform.sleepDisplay();
+    case 'lock-pc':
+      return await hostPlatform.lockWorkstation();
     case 'refresh-all': {
       sampleCpuMem();
       sampleDisks();
-      sampleWindowsNotifications();
+      await Promise.all([
+        sampleWindowsNotifications(),
+        sampleGpu(),
+        sampleTailscale(),
+        sampleServices(),
+        sampleWeather(false),
+        refreshWidgets(true)
+      ]);
       updateNotifyMeta();
-      await Promise.all([sampleGpu(), sampleTailscale(), sampleServices(), sampleWeather(false)]);
-      return { ok: true, msg: '状态、天气与通知已立即刷新' };
+      return { ok: true, msg: '状态、天气、小组件与通知已立即刷新' };
     }
     default:
       return { ok: false, msg: '未知操作: ' + action };
@@ -1370,9 +1111,6 @@ function appendDeskMemoryNote(rawText, rawFile = 'memo.md') {
   }
 }
 
-readDeskMemorySnapshot();
-setInterval(() => { try { readDeskMemorySnapshot(); } catch (_) {} }, 10000);
-
 function sendJson(res, code, obj) {
   const buf = Buffer.from(JSON.stringify(obj), 'utf8');
   res.writeHead(code, {
@@ -1390,239 +1128,357 @@ const MIME = {
   '.json': 'application/manifest+json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.webp': 'image/webp',
   '.ico': 'image/x-icon'
 };
 
-const server = http.createServer(async (req, res) => {
-  const remoteIp = req.socket && req.socket.remoteAddress;
-  if (!isAllowedIP(remoteIp)) {
-    res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end('Forbidden: Private LAN / Tailscale only');
-    return;
-  }
-
-  const parsedUrl = new URL(req.url || '/', 'http://localhost');
-  const urlPath = parsedUrl.pathname;
-
-  if (urlPath === '/api/health' && req.method === 'GET') {
-    return sendJson(res, 200, { ok: true, version: state.appVersion, uptimeSec: Math.floor(process.uptime()) });
-  }
-
-  if (urlPath === '/api/network' && req.method === 'GET') {
-    const urls = getNetworkUrls();
-    return sendJson(res, 200, {
-      ok: true,
-      port: PORT,
-      primaryUrl: urls[0] ? urls[0].url : `http://127.0.0.1:${PORT}/`,
-      urls
-    });
-  }
-
-  if (urlPath === '/qr' && req.method === 'GET') {
-    const html = Buffer.from(renderQrConnectPage(), 'utf8');
-    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Length': html.length });
-    res.end(html);
-    return;
-  }
-
-  if (urlPath === '/api/status' && req.method === 'GET') {
-    state.authRequired = !!getAuthToken();
-    return sendJson(res, 200, state);
-  }
-
-  // 可选本地私有覆盖样式（未创建时返回空 CSS，避免控制台 404）
-  if (urlPath === '/local-theme.css' && req.method === 'GET') {
-    const localCssPath = path.join(PUBLIC_DIR, 'local-theme.css');
-    res.writeHead(200, { 'Content-Type': 'text/css; charset=utf-8', 'Cache-Control': 'no-store' });
-    if (fs.existsSync(localCssPath)) {
-      fs.createReadStream(localCssPath).pipe(res);
-    } else {
-      res.end('/* optional local theme override (gitignored) */\n');
-    }
-    return;
-  }
-
-  // 界面与规则配置读写（持久化至本地 data/config.json）
-  if (urlPath === '/api/config' && req.method === 'GET') {
-    return sendJson(res, 200, { ok: true, ui: appConfig.ui, authRequired: !!getAuthToken() });
-  }
-  if (urlPath === '/api/config' && req.method === 'POST') {
-    if (!isRequestAuthorized(req, parsedUrl)) {
-      return sendJson(res, 401, { ok: false, authError: true, msg: '访问口令无效，请在设置中填写 DESK_HUB_TOKEN' });
-    }
-    const body = await readJsonBody(req);
-    appConfig.ui = normalizeUiConfig({ ...appConfig.ui, ...(body.ui || body) });
-    state.uiConfig = appConfig.ui;
-    saveConfig(appConfig);
-    return sendJson(res, 200, { ok: true, msg: '个性化设置已保存', ui: appConfig.ui });
-  }
-
-  // 对所有写操作及剪贴板读取执行可选 DESK_HUB_TOKEN 校验
-  const isProtectedApi =
-    (urlPath.startsWith('/api/') && req.method === 'POST') ||
-    (urlPath === '/api/notify') ||
-    (urlPath === '/api/clipboard') ||
-    (urlPath === '/api/memory');
-  if (isProtectedApi && !isRequestAuthorized(req, parsedUrl)) {
-    return sendJson(res, 401, { ok: false, authError: true, msg: '访问口令无效，请在设置中填写 DESK_HUB_TOKEN' });
-  }
-
-  // 天气城市设置（支持自动定位或手动输入城市名）
-  if (urlPath === '/api/weather/city' && req.method === 'POST') {
-    const body = await readJsonBody(req);
-    if (body.auto) {
-      appConfig.weather = { auto: true, city: '', lat: null, lon: null };
-      saveConfig(appConfig);
-      await sampleWeather(true);
-      return sendJson(res, 200, { ok: true, msg: '已切换为自动定位：' + (state.weather ? state.weather.city : '本地'), weather: state.weather });
-    }
-    const cityName = String(body.city || '').trim();
-    if (!cityName) return sendJson(res, 400, { ok: false, msg: '请输入城市名称' });
+function createDeskHubServer() {
+  return http.createServer(async (req, res) => {
     try {
-      const loc = await geocodeCity(cityName);
-      if (!loc) return sendJson(res, 404, { ok: false, msg: '未找到城市：' + cityName });
-      appConfig.weather = { auto: false, city: loc.city, lat: loc.lat, lon: loc.lon };
-      saveConfig(appConfig);
-      await sampleWeather(false);
-      return sendJson(res, 200, { ok: true, msg: '天气城市已切换为 ' + loc.city, weather: state.weather });
-    } catch (_) {
-      return sendJson(res, 500, { ok: false, msg: '天气服务暂时不可用' });
-    }
-  }
+      const remoteIp = req.socket && req.socket.remoteAddress;
+      if (!isAllowedIP(remoteIp)) {
+        res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Forbidden: Private LAN / Tailscale only');
+        return;
+      }
 
-  // 当前播放媒体专辑封面图
-  if (urlPath === '/api/media/cover' && req.method === 'GET') {
-    if (!state.media || !state.media.hasCover || !fs.existsSync(COVER_FILE)) {
-      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-      res.end('No cover');
+      let parsedUrl;
+      try {
+        parsedUrl = new URL(req.url || '/', 'http://localhost');
+      } catch (_) {
+        res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Bad Request');
+        return;
+      }
+      const urlPath = parsedUrl.pathname;
+    const expectedTok = getAuthToken();
+
+    if (urlPath === '/api/health' && req.method === 'GET') {
+      return sendJson(res, 200, {
+        ok: true,
+        version: state.appVersion,
+        platform: process.platform,
+        agentReady: hostPlatform.isAgentReady(),
+        uptimeSec: Math.floor(process.uptime())
+      });
+    }
+
+    if (urlPath === '/api/network' && req.method === 'GET') {
+      const urls = getNetworkUrls();
+      return sendJson(res, 200, {
+        ok: true,
+        port: PORT,
+        primaryUrl: urls[0] ? urls[0].url : `http://127.0.0.1:${PORT}/`,
+        urls
+      });
+    }
+
+    if (urlPath === '/qr' && req.method === 'GET') {
+      const html = Buffer.from(renderQrConnectPage(), 'utf8');
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Length': html.length });
+      res.end(html);
       return;
     }
-    try {
-      const imgBuf = fs.readFileSync(COVER_FILE);
+
+    if (urlPath === '/api/status' && req.method === 'GET') {
+      state.authRequired = !!expectedTok;
+      return sendJson(res, 200, state);
+    }
+
+    // 毫秒级 SSE 实时推送通道（支持媒体、新通知、配置更新秒级推送）
+    if (urlPath === '/api/stream' && req.method === 'GET') {
+      if (expectedTok && !isRequestAuthorized(req, parsedUrl, expectedTok)) {
+        return sendJson(res, 401, { ok: false, authError: true, msg: '访问口令无效' });
+      }
       res.writeHead(200, {
-        'Content-Type': state.media.coverMime || 'image/png',
-        'Cache-Control': 'public, max-age=3600',
-        'Content-Length': imgBuf.length
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        'Connection': 'keep-alive',
+        'X-Accel-Buffering': 'no'
       });
-      res.end(imgBuf);
-    } catch (_) {
-      res.writeHead(404);
-      res.end();
+      res.write(`event: hello\ndata: ${JSON.stringify({ version: state.appVersion, ts: Date.now() })}\n\n`);
+      sseClients.add(res);
+      const keepAlive = setInterval(() => {
+        try { res.write(': ping\n\n'); } catch (_) {}
+      }, 15000);
+      req.on('close', () => {
+        clearInterval(keepAlive);
+        sseClients.delete(res);
+      });
+      return;
     }
-    return;
-  }
 
-  // 统一通知列表
-  if (urlPath === '/api/notifications' && req.method === 'GET') {
-    sampleWindowsNotifications();
-    updateNotifyMeta();
-    return sendJson(res, 200, { ok: true, items: getMergedNotifications(), clearedBefore: notifyStore.clearedBefore });
-  }
-
-  // 清空当前通知流（仅隐藏旧通知，不删 Windows 系统通知记录）
-  if (urlPath === '/api/notifications/clear' && req.method === 'POST') {
-    notifyStore.clearedBefore = Date.now();
-    notifyStore.custom = [];
-    saveNotifyStore();
-    updateNotifyMeta();
-    return sendJson(res, 200, { ok: true, msg: '通知列表已清空' });
-  }
-
-  // 通用内网通知接收接口 (支持 POST JSON / 表单 / GET 参数，方便手机 SmsForwarder / MacroDroid / Claude Studio Webhook)
-  if (urlPath === '/api/notify' && (req.method === 'POST' || req.method === 'GET')) {
-    let payload = {};
-    if (req.method === 'POST') {
-      payload = await readJsonBody(req);
-    } else {
-      for (const [k, v] of parsedUrl.searchParams.entries()) payload[k] = v;
+    if (urlPath === '/local-theme.css' && req.method === 'GET') {
+      const localCssPath = path.join(PUBLIC_DIR, 'local-theme.css');
+      res.writeHead(200, { 'Content-Type': 'text/css; charset=utf-8', 'Cache-Control': 'no-store' });
+      if (fs.existsSync(localCssPath)) {
+        fs.createReadStream(localCssPath).pipe(res);
+      } else {
+        res.end('/* optional local theme override (gitignored) */\n');
+      }
+      return;
     }
-    const item = addCustomNotification(payload);
-    return sendJson(res, 200, { ok: true, item });
-  }
 
-  if (urlPath === '/api/clipboard' && req.method === 'GET') {
-    const r = await runExec('powershell.exe', [
-      '-NoProfile', '-NonInteractive', '-Command',
-      '[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Get-Clipboard -Raw -ErrorAction SilentlyContinue'
-    ], 3500);
-    return sendJson(res, 200, { ok: r.ok, text: r.stdout || '' });
-  }
+    if (urlPath === '/api/widgets' && req.method === 'GET') {
+      const force = parsedUrl.searchParams.get('refresh') === '1';
+      const items = await refreshWidgets(force);
+      return sendJson(res, 200, { ok: true, items });
+    }
 
-  if (urlPath === '/api/clipboard' && req.method === 'POST') {
-    const body = await readJsonBody(req);
-    const text = String(body.text || '');
-    const b64 = Buffer.from(text, 'utf8').toString('base64');
-    const ps = `$t=[System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${b64}')); Set-Clipboard -Value $t`;
-    const r = await runExec('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], 3500);
-    return sendJson(res, 200, { ok: r.ok, msg: r.ok ? '已写入主力机剪贴板' : '写入失败' });
-  }
+    if (urlPath === '/api/config' && req.method === 'GET') {
+      return sendJson(res, 200, { ok: true, ui: appConfig.ui, authRequired: !!expectedTok });
+    }
+    if (urlPath === '/api/config' && req.method === 'POST') {
+      if (!isRequestAuthorized(req, parsedUrl, expectedTok)) {
+        return sendJson(res, 401, { ok: false, authError: true, msg: '访问口令无效，请在设置中填写 DESK_HUB_TOKEN' });
+      }
+      const body = await readJsonBody(req);
+      if (body.__tooLarge) {
+        return sendJson(res, 413, { ok: false, msg: '配置请求体超出大小限制' });
+      }
+      const candidateUi = normalizeUiConfig({ ...appConfig.ui, ...(body.ui || body) });
+      const guarded = guardCustomActionsWrite(candidateUi.customActions, appConfig.ui.customActions, {
+        isLoopback: isLoopbackIP(remoteIp),
+        tokenConfigured: !!expectedTok
+      });
+      candidateUi.customActions = guarded.actions;
+      appConfig.ui = candidateUi;
+      state.uiConfig = appConfig.ui;
+      saveConfig(appConfig);
+      refreshWidgets(true).catch(() => {});
+      broadcastSse('config', { uiConfig: appConfig.ui });
+      const msg = guarded.blockedAppWrite
+        ? '设置已保存（安全提示：未配置 DESK_HUB_TOKEN 时仅允许在本机新增“启动主机应用”类快捷宏）'
+        : '个性化设置已保存';
+      return sendJson(res, 200, { ok: true, msg, ui: appConfig.ui, blockedAppWrite: guarded.blockedAppWrite });
+    }
 
-  if (urlPath === '/api/memory' && req.method === 'GET') {
-    return sendJson(res, 200, readDeskMemorySnapshot());
-  }
+    // 对所有写操作、剪贴板读写与共享生活记忆读取执行口令校验
+    const isProtectedApi =
+      (urlPath.startsWith('/api/') && req.method === 'POST') ||
+      (urlPath === '/api/notify') ||
+      (urlPath === '/api/clipboard') ||
+      (urlPath === '/api/memory');
+    if (isProtectedApi && !isRequestAuthorized(req, parsedUrl, expectedTok)) {
+      return sendJson(res, 401, { ok: false, authError: true, msg: '访问口令无效，请在设置中填写 DESK_HUB_TOKEN' });
+    }
 
-  if (urlPath === '/api/memory/append' && req.method === 'POST') {
-    const body = await readJsonBody(req);
-    const result = appendDeskMemoryNote(body.text || body.content || '', body.file || 'memo.md');
-    return sendJson(res, result.ok ? 200 : 400, result);
-  }
+    if (urlPath === '/api/weather/city' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      if (body.__tooLarge) return sendJson(res, 413, { ok: false, msg: '请求体过大' });
+      if (body.auto) {
+        appConfig.weather = { auto: true, city: '', lat: null, lon: null };
+        saveConfig(appConfig);
+        await sampleWeather(true);
+        return sendJson(res, 200, { ok: true, msg: '已切换为自动定位：' + (state.weather ? state.weather.city : '本地'), weather: state.weather });
+      }
+      const cityName = String(body.city || '').trim();
+      if (!cityName) return sendJson(res, 400, { ok: false, msg: '请输入城市名称' });
+      try {
+        const loc = await geocodeCity(cityName, fetchJsonWithTimeout);
+        if (!loc) return sendJson(res, 404, { ok: false, msg: '未找到城市：' + cityName });
+        appConfig.weather = { auto: false, city: loc.city, lat: loc.lat, lon: loc.lon };
+        saveConfig(appConfig);
+        await sampleWeather(false);
+        return sendJson(res, 200, { ok: true, msg: '天气城市已切换为 ' + loc.city, weather: state.weather });
+      } catch (_) {
+        return sendJson(res, 500, { ok: false, msg: '天气服务暂时不可用' });
+      }
+    }
 
-  if (urlPath === '/api/notes' && req.method === 'GET') {
-    return sendJson(res, 200, readNotes());
-  }
+    if (urlPath === '/api/media/cover' && req.method === 'GET') {
+      if (!state.media || !state.media.hasCover || !fs.existsSync(COVER_FILE)) {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('No cover');
+        return;
+      }
+      try {
+        const imgBuf = await fsp.readFile(COVER_FILE);
+        res.writeHead(200, {
+          'Content-Type': state.media.coverMime || 'image/png',
+          'Cache-Control': 'public, max-age=3600',
+          'Content-Length': imgBuf.length
+        });
+        res.end(imgBuf);
+      } catch (_) {
+        res.writeHead(404);
+        res.end();
+      }
+      return;
+    }
 
-  if (urlPath === '/api/notes' && req.method === 'POST') {
-    const body = await readJsonBody(req);
-    return sendJson(res, 200, writeNotes(body.text || ''));
-  }
+    if (urlPath === '/api/notifications' && req.method === 'GET') {
+      await sampleWindowsNotifications();
+      updateNotifyMeta();
+      return sendJson(res, 200, { ok: true, items: getMergedNotifications(), clearedBefore: notifyStore.clearedBefore });
+    }
 
-  if (urlPath === '/api/action' && req.method === 'POST') {
-    const body = await readJsonBody(req);
-    const result = await handleAction(body.action);
-    return sendJson(res, result.ok ? 200 : 400, result);
-  }
+    if (urlPath === '/api/notifications/clear' && req.method === 'POST') {
+      notifyStore.clearedBefore = Date.now();
+      notifyStore.custom = [];
+      saveNotifyStore();
+      updateNotifyMeta();
+      broadcastSse('notify', state.notifyMeta);
+      return sendJson(res, 200, { ok: true, msg: '通知列表已清空' });
+    }
 
-  if (urlPath === '/api/custom-action' && req.method === 'POST') {
-    const body = await readJsonBody(req);
-    const result = await executeCustomAction(String(body.id || ''));
-    return sendJson(res, result.ok ? 200 : 400, result);
-  }
+    if (urlPath === '/api/notify' && (req.method === 'POST' || req.method === 'GET')) {
+      let payload = {};
+      if (req.method === 'POST') {
+        payload = await readJsonBody(req);
+        if (payload.__tooLarge) return sendJson(res, 413, { ok: false, msg: '通知内容超出上限' });
+      } else {
+        for (const [k, v] of parsedUrl.searchParams.entries()) payload[k] = v;
+      }
+      const item = addCustomNotification(payload);
+      return sendJson(res, 200, { ok: true, item });
+    }
 
-  let rel = urlPath === '/' ? 'index.html' : urlPath.replace(/^\/+/, '');
-  const full = path.normalize(path.join(PUBLIC_DIR, rel));
-  if (!full.startsWith(PUBLIC_DIR) || !fs.existsSync(full) || fs.statSync(full).isDirectory()) {
-    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end('Not Found');
-    return;
-  }
-  const ext = path.extname(full).toLowerCase();
-  res.writeHead(200, {
-    'Content-Type': MIME[ext] || 'application/octet-stream',
-    'Cache-Control': 'no-store'
-  });
-  fs.createReadStream(full).pipe(res);
-});
+    if (urlPath === '/api/clipboard' && req.method === 'GET') {
+      const r = await hostPlatform.getClipboard();
+      return sendJson(res, 200, { ok: r.ok, text: r.text || '' });
+    }
 
-server.listen(PORT, '0.0.0.0', () => {
-  const urls = getNetworkUrls();
-  console.log('');
-  console.log(`  ╔══════════════════════════════════════════════════════╗`);
-  console.log(`  ║  Desk Hub v${state.appVersion}  ·  Zero-Dependency Windows Dashboard  ║`);
-  console.log(`  ╚══════════════════════════════════════════════════════╝`);
-  console.log(`  Local     : http://127.0.0.1:${PORT}/`);
-  for (const u of urls) {
-    const tag = (u.type === 'tailscale' ? 'Tailscale' : 'LAN').padEnd(9, ' ');
-    console.log(`  ${tag} : ${u.url}  (${u.iface})`);
-  }
-  console.log(`  QR Page   : http://127.0.0.1:${PORT}/qr`);
-  console.log(`  Demo Mode : http://127.0.0.1:${PORT}/?demo=1`);
-  if (getAuthToken()) console.log(`  Security  : DESK_HUB_TOKEN enabled`);
-  if (urls[0]) {
-    console.log('');
-    console.log(`  📱 平板 / 手机扫码直连 (${urls[0].url}):`);
+    if (urlPath === '/api/clipboard' && req.method === 'POST') {
+      const body = await readJsonBody(req, 256 * 1024);
+      if (body.__tooLarge) return sendJson(res, 413, { ok: false, msg: '剪贴板文本超出 256KB 上限' });
+      const r = await hostPlatform.setClipboard(body.text || '');
+      return sendJson(res, 200, { ok: r.ok, msg: r.msg });
+    }
+
+    if (urlPath === '/api/memory' && req.method === 'GET') {
+      return sendJson(res, 200, readDeskMemorySnapshot());
+    }
+
+    if (urlPath === '/api/memory/append' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      if (body.__tooLarge) return sendJson(res, 413, { ok: false, msg: '请求体过大' });
+      const result = appendDeskMemoryNote(body.text || body.content || '', body.file || 'memo.md');
+      return sendJson(res, result.ok ? 200 : 400, result);
+    }
+
+    if (urlPath === '/api/notes' && req.method === 'GET') {
+      return sendJson(res, 200, readNotes());
+    }
+
+    if (urlPath === '/api/notes' && req.method === 'POST') {
+      const body = await readJsonBody(req, 128 * 1024);
+      if (body.__tooLarge) return sendJson(res, 413, { ok: false, msg: '便签内容超出上限' });
+      return sendJson(res, 200, writeNotes(body.text || ''));
+    }
+
+    if (urlPath === '/api/action' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      if (body.__tooLarge) return sendJson(res, 413, { ok: false, msg: '请求体过大' });
+      const result = await handleAction(body.action);
+      return sendJson(res, result.ok ? 200 : 400, result);
+    }
+
+    if (urlPath === '/api/custom-action' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      if (body.__tooLarge) return sendJson(res, 413, { ok: false, msg: '请求体过大' });
+      const result = await executeCustomAction(String(body.id || ''));
+      return sendJson(res, result.ok ? 200 : 400, result);
+    }
+
+    let decodedPath;
     try {
-      console.log(qr.toTerminalString(urls[0].url));
-    } catch (_) {}
-  }
-  console.log('');
-});
+      decodedPath = decodeURIComponent(urlPath);
+    } catch (_) {
+      res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Bad Request');
+      return;
+    }
+    if (decodedPath.includes('\0')) {
+      res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Bad Request');
+      return;
+    }
+    const rel = decodedPath === '/' ? 'index.html' : decodedPath.replace(/^\/+/, '');
+    const full = path.resolve(PUBLIC_DIR, rel);
+    if (!full.startsWith(PUBLIC_PREFIX) || !fs.existsSync(full) || fs.statSync(full).isDirectory()) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Not Found');
+      return;
+    }
+    const ext = path.extname(full).toLowerCase();
+    res.writeHead(200, {
+      'Content-Type': MIME[ext] || 'application/octet-stream',
+      'Cache-Control': 'no-store'
+    });
+    fs.createReadStream(full).pipe(res);
+    } catch (err) {
+      console.error('[DeskHub] Unhandled request error:', err && err.message);
+      if (!res.headersSent) {
+        sendJson(res, 500, { ok: false, msg: '服务器内部错误' });
+      } else {
+        try { res.end(); } catch (_) {}
+      }
+    }
+  });
+}
+
+const server = createDeskHubServer();
+
+function startBackgroundSamplers() {
+  process.on('exit', () => hostPlatform.stopAgent());
+  sampleCpuMem();
+  sampleDisks();
+  sampleNet();
+  sampleWindowsNotifications().then(() => updateNotifyMeta());
+  sampleGpu();
+  sampleTailscale();
+  sampleServices();
+  readDeskMemorySnapshot();
+  refreshWidgets(false).catch(() => {});
+  sampleWeather().then(ok => {
+    if (!ok) setTimeout(() => sampleWeather(false), 20000);
+  });
+  hostPlatform.startAgent();
+
+  setInterval(sampleCpuMem, 2000);
+  setInterval(sampleNet, 3000);
+  setInterval(() => { sampleWindowsNotifications(); }, 2500);
+  setInterval(sampleGpu, 3000);
+  setInterval(sampleServices, 6000);
+  setInterval(sampleTailscale, 8000);
+  setInterval(() => { try { readDeskMemorySnapshot(); } catch (_) {} }, 10000);
+  setInterval(sampleDisks, 15000);
+  setInterval(() => { refreshWidgets(false).catch(() => {}); }, 30000);
+  setInterval(() => sampleWeather(false), 15 * 60 * 1000);
+}
+
+if (require.main === module) {
+  startBackgroundSamplers();
+  server.listen(PORT, '0.0.0.0', () => {
+    const urls = getNetworkUrls();
+    const primary = urls[0] ? urls[0].url : `http://127.0.0.1:${PORT}/`;
+    console.log('');
+    console.log(`  ====================================================`);
+    console.log(`   🖥️  Desk Hub v${APP_VERSION} 已启动 (${process.platform})`);
+    console.log(`  ====================================================`);
+    console.log(`   本机访问 : http://127.0.0.1:${PORT}/`);
+    for (const u of urls) {
+      const tag = u.type === 'tailscale' ? 'Tailscale' : '局域网   ';
+      console.log(`   ${tag} : ${u.url}  (${u.iface})`);
+    }
+    console.log(`   扫码直连 : http://127.0.0.1:${PORT}/qr`);
+    console.log(`   在线演示 : http://127.0.0.1:${PORT}/?demo=1`);
+    console.log(`  ----------------------------------------------------`);
+    if (urls.length) {
+      try {
+        console.log(`   📱 平板或手机扫码打开 (${primary}):\n`);
+        console.log(qr.toTerminal(primary, { indent: '      ', quiet: 1 }));
+      } catch (_) {}
+    }
+    console.log('');
+  });
+}
+
+module.exports = {
+  APP_VERSION,
+  createDeskHubServer,
+  state,
+  hostPlatform
+};

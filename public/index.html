@@ -290,6 +290,14 @@
           </div>
         </div>
 
+        <div id="customWidgetsSection" style="display:none;">
+          <div class="ctrl-head-row">
+            <div class="ctrl-section-title" data-i18n="customWidgetSection">📊 实时数据小组件 (JSON Widgets)</div>
+            <button class="mini-btn" onclick="refreshCustomWidgetsNow()" title="刷新数据">↻</button>
+          </div>
+          <div class="widget-grid-2x2" id="customWidgetGrid"></div>
+        </div>
+
         <div id="customActionsSection">
           <div class="ctrl-head-row">
             <div class="ctrl-section-title" data-i18n="customMacroSection">⚡ 自定义快捷宏 (Stream Deck)</div>
@@ -584,6 +592,7 @@
               <select class="night-sel" id="mType" style="padding:0.45rem 0.5rem;">
                 <option value="webhook">Webhook (POST)</option>
                 <option value="key">主机快捷指令</option>
+                <option value="pc-url">主机浏览器打开网页</option>
                 <option value="app">启动主机应用/路径</option>
                 <option value="url">平板打开网页</option>
               </select>
@@ -597,6 +606,24 @@
               <button class="mini-btn" onclick="quickAddPresetMacro('sound-settings')">🎧 声音输出</button>
               <button class="mini-btn" onclick="quickAddPresetMacro('calc')">🧮 计算器</button>
               <button class="mini-btn" onclick="quickAddPresetMacro('taskmgr')">📊 任务管理器</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="setting-row" style="flex-direction:column;align-items:stretch;">
+          <div class="setting-title" data-i18n="setWidgetsTitle">📊 自定义 JSON 数据小组件（最多 4 个 · 服务端防跨域缓存拉取）</div>
+          <div class="setting-desc" data-i18n="setWidgetsDesc">填入任意 HTTP JSON 接口与点路径（如 stargazers_count 或 data.temp），在控台实时展示</div>
+          <div class="macro-list" id="widgetConfigList"></div>
+          <div class="macro-add-box">
+            <div class="macro-form-row">
+              <input class="city-input" id="wgtIcon" type="text" style="flex:0 0 3.2rem;text-align:center;" value="📊" maxlength="4" />
+              <input class="city-input" id="wgtLabel" type="text" style="flex:1.1;" placeholder="名称（如 GitHub Stars）" />
+              <input class="city-input" id="wgtUnit" type="text" style="flex:0 0 4.8rem;" placeholder="单位(★/°C)" maxlength="12" />
+            </div>
+            <div class="macro-form-row">
+              <input class="city-input" id="wgtUrl" type="text" style="flex:1.4;" placeholder="https://api.github.com/repos/Sansana50/desk-hub" />
+              <input class="city-input" id="wgtPath" type="text" style="flex:0.9;" placeholder="字段路径 (stargazers_count)" />
+              <button class="mini-btn accent" type="button" onclick="addCustomWidgetFromForm()" data-i18n="btnAddMacro">+ 添加</button>
             </div>
           </div>
         </div>

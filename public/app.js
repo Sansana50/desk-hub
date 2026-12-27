@@ -3,7 +3,8 @@
 
 'use strict';
 
-const APP_VERSION = '3.6.1';
+const APP_VERSION = '3.8.0';
+let loadedServerVersion = null;
 const $ = id => document.getElementById(id);
 
 // 检测是否进入免后端演示模式 (?demo=1 / file:// / GitHub Pages 静态托管)
@@ -210,7 +211,11 @@ const I18N = {
     macroTargetPh: 'URL / 路径 / 指令名（如 snip, sound-settings, calc）',
     btnAddMacro: '+ 添加',
     netTileLabel: '网络',
-    macroEmptyHint: '暂未配置自定义按钮，可在「⚙️ 设置 → 界面监控」中添加'
+    macroEmptyHint: '暂未配置自定义按钮，可在「⚙️ 设置 → 界面监控」中添加',
+    customWidgetSection: '📊 实时数据小组件 (JSON Widgets)',
+    setWidgetsTitle: '📊 自定义 JSON 数据小组件（最多 4 个 · 服务端防跨域缓存拉取）',
+    setWidgetsDesc: '填入任意 HTTP JSON 接口与点路径（如 stargazers_count 或 data.temp），在控台实时展示',
+    widgetEmptyHint: '暂未添加自定义数据小组件'
   },
   en: {
     defaultTitle: 'Desk Hub',
@@ -385,7 +390,11 @@ const I18N = {
     macroTargetPh: 'URL / Path / Key (e.g. snip, sound-settings, calc)',
     btnAddMacro: '+ Add',
     netTileLabel: 'Network',
-    macroEmptyHint: 'No custom macros yet. Add them in Settings → Display.'
+    macroEmptyHint: 'No custom macros yet. Add them in Settings → Display.',
+    customWidgetSection: '📊 Live JSON Widgets',
+    setWidgetsTitle: '📊 Custom JSON Data Widgets (up to 4 · Server-Cached)',
+    setWidgetsDesc: 'Fetch any HTTP JSON endpoint with dot-path (e.g. stargazers_count or data.temp)',
+    widgetEmptyHint: 'No custom JSON widgets configured yet.'
   }
 };
 
@@ -426,6 +435,7 @@ function applyI18nDOM() {
   syncClockPrefBtns();
   renderQuickCityChips();
   renderCustomActions();
+  renderCustomWidgets();
   updateClock(true);
   if ($('btnDemoAction')) {
     $('btnDemoAction').textContent = IS_DEMO ? t('demoBtnExit') : t('demoBtnEnter');
@@ -458,7 +468,8 @@ let uiCfg = {
   diskHotGB: 12,
   services: { tailscale: 'auto', spacedesk: 'auto', sunshine: 'auto', rdp: 'auto' },
   quickCities: ['北京', '上海', '广州', '深圳', '杭州', '成都'],
-  customActions: []
+  customActions: [],
+  customWidgets: []
 };
 activeLang = resolveLang(uiCfg.lang);
 let lastUiCfgHash = '';
@@ -611,6 +622,7 @@ function populateSettingsForm() {
   syncClockPrefBtns();
   syncCfgSvcBtns();
   renderCustomActions();
+  renderCustomWidgets();
 }
 
 // ==================== 5 套零功耗主题色板 & 时钟偏好 ====================
@@ -731,7 +743,7 @@ function addCustomActionFromForm() {
   const type = ($('mType').value || 'webhook');
   const target = ($('mTarget').value || '').trim().slice(0, 320);
   if (!label || !target) return showToast(activeLang === 'en' ? 'Enter name and target' : '请填写按钮名称与目标地址/指令');
-  const subMap = { webhook: 'Webhook', key: '快捷指令', app: '启动应用', url: '打开网页' };
+  const subMap = { webhook: 'Webhook', key: '快捷指令', app: '启动应用', url: '打开网页', 'pc-url': '主机网页' };
   list.push({ id: 'm-' + Date.now().toString(36), icon, label, sub: subMap[type] || type, type, target, method: 'POST', body: '' });
   uiCfg.customActions = list;
   $('mLabel').value = '';
@@ -757,6 +769,87 @@ function quickAddPresetMacro(presetKey) {
 function removeCustomAction(id) {
   uiCfg.customActions = (uiCfg.customActions || []).filter(a => a.id !== id);
   renderCustomActions();
+}
+
+// ==================== 自定义 JSON 数据小组件 (Widgets) ====================
+let latestWidgetValues = [];
+
+function renderCustomWidgets(valuesOverride) {
+  if (Array.isArray(valuesOverride)) latestWidgetValues = valuesOverride;
+  const cfgList = Array.isArray(uiCfg.customWidgets) ? uiCfg.customWidgets : [];
+  const sec = $('customWidgetsSection');
+  const grid = $('customWidgetGrid');
+  if (sec && grid) {
+    if (!cfgList.length) {
+      sec.style.display = 'none';
+      grid.innerHTML = '';
+    } else {
+      sec.style.display = '';
+      const valMap = new Map((latestWidgetValues || []).map(v => [v.id, v]));
+      grid.innerHTML = cfgList.map(w => {
+        const hit = valMap.get(w.id);
+        const val = hit && hit.value !== undefined ? hit.value : (w.demoValue !== undefined ? w.demoValue : '--');
+        const unitHtml = w.unit ? `<span class="wgt-u">${escHtml(w.unit)}</span>` : '';
+        return `<div class="wgt-card" title="${escHtml(hit && hit.error ? hit.error : w.url)}">
+          <div class="wgt-k">${escHtml(w.icon || '📊')} ${escHtml(w.label)}</div>
+          <div class="wgt-v">${escHtml(String(val))}${unitHtml}</div>
+        </div>`;
+      }).join('');
+    }
+  }
+  const cfgBox = $('widgetConfigList');
+  if (cfgBox) {
+    cfgBox.innerHTML = cfgList.length ? cfgList.map(w => `
+      <div class="macro-row">
+        <div class="macro-row-info">
+          <div class="macro-row-name">${escHtml(w.icon || '📊')} ${escHtml(w.label)} ${w.unit ? `<span style="opacity:.65;">(${escHtml(w.unit)})</span>` : ''}</div>
+          <div class="macro-row-target">${escHtml(w.jsonPath ? (w.jsonPath + ' ← ') : '')}${escHtml(w.url)}</div>
+        </div>
+        <button class="mini-btn" type="button" onclick="removeCustomWidget('${escHtml(w.id)}')">✕</button>
+      </div>
+    `).join('') : `<div class="setting-desc">${escHtml(t('widgetEmptyHint'))}</div>`;
+  }
+}
+
+function addCustomWidgetFromForm() {
+  const list = Array.isArray(uiCfg.customWidgets) ? uiCfg.customWidgets.slice() : [];
+  if (list.length >= 4) return showToast(activeLang === 'en' ? 'Max 4 JSON widgets' : '最多支持 4 个自定义数据小组件');
+  const icon = ($('wgtIcon') && $('wgtIcon').value || '📊').trim().slice(0, 4) || '📊';
+  const label = ($('wgtLabel') && $('wgtLabel').value || '').trim().slice(0, 20);
+  const url = ($('wgtUrl') && $('wgtUrl').value || '').trim().slice(0, 500);
+  const jsonPath = ($('wgtPath') && $('wgtPath').value || '').trim().slice(0, 120);
+  const unit = ($('wgtUnit') && $('wgtUnit').value || '').trim().slice(0, 12);
+  if (!label || !/^https?:\/\//i.test(url)) {
+    return showToast(activeLang === 'en' ? 'Enter widget name and valid http/https URL' : '请填写名称与有效的 http/https JSON 地址');
+  }
+  list.push({ id: 'wgt-' + Date.now().toString(36), icon, label, url, jsonPath, unit, refreshSec: 60 });
+  uiCfg.customWidgets = list;
+  if ($('wgtLabel')) $('wgtLabel').value = '';
+  if ($('wgtUrl')) $('wgtUrl').value = '';
+  if ($('wgtPath')) $('wgtPath').value = '';
+  if ($('wgtUnit')) $('wgtUnit').value = '';
+  renderCustomWidgets();
+  showToast(activeLang === 'en' ? 'Widget added (click Save to persist)' : '已添加小组件，点击下方「保存」即生效');
+}
+
+function removeCustomWidget(id) {
+  uiCfg.customWidgets = (uiCfg.customWidgets || []).filter(w => w.id !== id);
+  renderCustomWidgets();
+}
+
+async function refreshCustomWidgetsNow() {
+  if (IS_DEMO) {
+    renderCustomWidgets();
+    return showToast(activeLang === 'en' ? 'Demo widgets refreshed' : '演示小组件已刷新');
+  }
+  try {
+    const res = await apiFetch('./api/widgets?refresh=1');
+    const d = await res.json();
+    if (d && Array.isArray(d.items)) {
+      renderCustomWidgets(d.items);
+      showToast(activeLang === 'en' ? 'Widgets updated' : '数据小组件已刷新');
+    }
+  } catch (_) {}
 }
 
 async function runCustomAction(id) {
@@ -814,7 +907,8 @@ function applyUiConfig(cfg, forceForm) {
   lastUiCfgHash = hash;
   uiCfg = Object.assign({}, uiCfg, cfg, {
     services: Object.assign({ tailscale: 'auto', spacedesk: 'auto', sunshine: 'auto', rdp: 'auto' }, cfg.services || {}),
-    customActions: Array.isArray(cfg.customActions) ? cfg.customActions : (uiCfg.customActions || [])
+    customActions: Array.isArray(cfg.customActions) ? cfg.customActions : (uiCfg.customActions || []),
+    customWidgets: Array.isArray(cfg.customWidgets) ? cfg.customWidgets : (uiCfg.customWidgets || [])
   });
   const localTheme = localStorage.getItem('deskHub_theme');
   if (!localTheme && uiCfg.theme) applyTheme(uiCfg.theme);
@@ -829,6 +923,7 @@ function applyUiConfig(cfg, forceForm) {
   applyUiConfigVisibility();
   renderQuickCityChips();
   renderCustomActions();
+  renderCustomWidgets();
   if (forceForm || !$('modalSettings').classList.contains('open')) {
     populateSettingsForm();
   }
@@ -852,7 +947,8 @@ async function saveServerUiConfig() {
     highlightKeywords: ($('cfgHighlightKw').value || '').split(/[,，]+/).map(x => x.trim()).filter(Boolean),
     ignorePeers: ($('cfgIgnorePeers').value || '').split(/[,，\s]+/).map(x => x.trim()).filter(Boolean),
     services: uiCfg.services,
-    customActions: uiCfg.customActions || []
+    customActions: uiCfg.customActions || [],
+    customWidgets: uiCfg.customWidgets || []
   };
   if (IS_DEMO) {
     applyUiConfig(payload, true);
@@ -882,6 +978,8 @@ async function saveServerUiConfig() {
 function saveLocalToken() {
   localAuthToken = ($('cfgAuthToken').value || '').trim();
   localStorage.setItem('deskHub_token', localAuthToken);
+  if (typeof startHubSse === 'function') startHubSse();
+  if (typeof window.onAuthTokenChanged === 'function') window.onAuthTokenChanged(localAuthToken);
   showToast(localAuthToken
     ? (activeLang === 'en' ? '🔐 Token saved on this device' : '🔐 访问口令已保存至本设备')
     : (activeLang === 'en' ? 'Token cleared' : '已清空本地访问口令'));
@@ -891,6 +989,8 @@ function clearLocalToken() {
   localAuthToken = '';
   localStorage.removeItem('deskHub_token');
   if ($('cfgAuthToken')) $('cfgAuthToken').value = '';
+  if (typeof startHubSse === 'function') startHubSse();
+  if (typeof window.onAuthTokenChanged === 'function') window.onAuthTokenChanged('');
   showToast(activeLang === 'en' ? 'Token cleared' : '已清空本地访问口令');
 }
 
@@ -1649,7 +1749,9 @@ function renderStatusPayload(d) {
     </div>`;
   }).join('') : `<div class="dev-item"><span class="dev-name">Tailscale not detected</span></div>`;
 
+  if (Array.isArray(d.widgets)) renderCustomWidgets(d.widgets);
   if (standbyActive) updateStandbyPill();
+  if (typeof window.onCoreStatusUpdate === 'function') window.onCoreStatusUpdate(d);
 }
 
 async function pollStatus() {
@@ -1658,18 +1760,24 @@ async function pollStatus() {
     return;
   }
   try {
-    const res = await fetch('./api/status', { cache: 'no-store' });
+    const res = await apiFetch('./api/status');
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const d = await res.json();
-    if (d.appVersion && d.appVersion !== APP_VERSION) {
-      const rk = 'deskhub_reload_ver_' + d.appVersion;
-      try {
-        if (!sessionStorage.getItem(rk)) {
-          sessionStorage.setItem(rk, '1');
-          location.reload();
-          return;
-        }
-      } catch (_) {}
+    // 仅当服务端在运行期间发生了真实版本升级时才平滑刷新一次，消除静态常量不一致造成的首屏二次刷新
+    if (d.appVersion) {
+      if (loadedServerVersion === null) {
+        loadedServerVersion = d.appVersion;
+      } else if (d.appVersion !== loadedServerVersion) {
+        const rk = 'deskhub_reload_ver_' + d.appVersion;
+        loadedServerVersion = d.appVersion;
+        try {
+          if (!sessionStorage.getItem(rk)) {
+            sessionStorage.setItem(rk, '1');
+            location.reload();
+            return;
+          }
+        } catch (_) {}
+      }
     }
     if (consecutivePollFails >= 4) {
       document.body.classList.remove('host-offline');
@@ -1828,7 +1936,7 @@ async function fetchNotifications() {
     return;
   }
   try {
-    const res = await fetch('./api/notifications', { cache: 'no-store' });
+    const res = await apiFetch('./api/notifications');
     const d = await res.json();
     cachedNotifies = d.items || [];
     renderNotifyListFromCache();
@@ -1906,6 +2014,13 @@ async function doAction(action) {
 let lockArm = 0;
 function confirmLock() {
   if (Date.now() - lastWakeTs < 400) return;
+  if (!uiCfg.customWidgets || !uiCfg.customWidgets.length) {
+    uiCfg.customWidgets = [
+      { id: 'demo-w1', icon: '⭐', label: 'Desk Hub Stars', url: 'https://api.github.com/repos/Sansana50/desk-hub', jsonPath: 'stargazers_count', unit: '★', demoValue: '128' },
+      { id: 'demo-w2', icon: '🌿', label: activeLang === 'en' ? 'Room CO₂' : '书房 CO₂', url: 'http://sensor.local/api/co2', jsonPath: 'ppm', unit: 'ppm', demoValue: '462' }
+    ];
+    renderCustomWidgets();
+  }
   const now = Date.now();
   if (now - lockArm < 3000) {
     lockArm = 0;
@@ -1919,7 +2034,10 @@ function confirmLock() {
 function openSunshine() {
   if (Date.now() - lastWakeTs < 400) return;
   if (IS_DEMO) return showToast('Demo Mode: opens https://<host>:47990');
-  const host = location.hostname || '127.0.0.1';
+  let host = location.hostname || '127.0.0.1';
+  if (lastStatusData && lastStatusData.core && lastStatusData.core.pcBaseUrl) {
+    try { host = new URL(lastStatusData.core.pcBaseUrl).hostname; } catch (_) {}
+  }
   const port = uiCfg.sunshinePort || 47990;
   window.open(`https://${host}:${port}`, '_blank');
 }
@@ -2085,9 +2203,11 @@ document.addEventListener('visibilitychange', () => {
     if (!wakeLockSentinel) requestWakeLock(false);
     updateClock(true);
     scheduleNextPoll(true);
+    startHubSse();
   } else {
     clearTimeout(pollTimer);
     pollTimer = null;
+    stopHubSse();
   }
 });
 document.addEventListener('pointerdown', () => {
@@ -2161,6 +2281,13 @@ function initDemoData() {
       { id: 'demo-snip', icon: '📸', label: activeLang === 'en' ? 'Screenshot' : '截图工具', sub: 'Win Snip', type: 'key', target: 'snip' }
     ];
     renderCustomActions();
+  }
+  if (!uiCfg.customWidgets || !uiCfg.customWidgets.length) {
+    uiCfg.customWidgets = [
+      { id: 'demo-w1', icon: '⭐', label: 'Desk Hub Stars', url: 'https://api.github.com/repos/Sansana50/desk-hub', jsonPath: 'stargazers_count', unit: '★', demoValue: '128' },
+      { id: 'demo-w2', icon: '🌿', label: activeLang === 'en' ? 'Room CO₂' : '书房 CO₂', url: 'http://sensor.local/api/co2', jsonPath: 'ppm', unit: 'ppm', demoValue: '462' }
+    ];
+    renderCustomWidgets();
   }
   const now = Date.now();
   cachedNotifies = [
@@ -2416,6 +2543,65 @@ function scheduleNextPoll(immediate) {
   }
 }
 
+let hubSse = null;
+let hubSseRetryTimer = null;
+
+function stopHubSse() {
+  clearTimeout(hubSseRetryTimer);
+  hubSseRetryTimer = null;
+  if (hubSse) {
+    try { hubSse.close(); } catch (_) {}
+    hubSse = null;
+  }
+}
+
+function startHubSse() {
+  if (IS_DEMO || typeof EventSource === 'undefined' || document.visibilityState === 'hidden') return;
+  // Desk Core 壳由 core-addon.js 维护独立的 /api/voice/stream SSE 通道
+  if (typeof window.onCoreStatusUpdate === 'function') return;
+  stopHubSse();
+  try {
+    const qs = localAuthToken ? ('?token=' + encodeURIComponent(localAuthToken)) : '';
+    const es = new EventSource('./api/stream' + qs);
+    hubSse = es;
+    es.addEventListener('media', (ev) => {
+      try {
+        const m = JSON.parse(ev.data || '{}');
+        if (m && typeof m.active === 'boolean') renderMedia(m);
+      } catch (_) {}
+    });
+    es.addEventListener('notify', (ev) => {
+      try {
+        const meta = JSON.parse(ev.data || '{}');
+        if (meta && meta.latestId && meta.latestId !== lastSeenNotifyId) {
+          lastSeenNotifyId = meta.latestId;
+          fetchNotifications();
+          if (meta.latest) {
+            if (drawerOpen && activeDrawerTab === 'notify') markAllNotifiesRead();
+            else showNotifyBanner(meta.latest);
+            playChime();
+          }
+        } else if (meta && meta.count === 0) {
+          fetchNotifications();
+        }
+      } catch (_) {}
+    });
+    es.addEventListener('config', (ev) => {
+      try {
+        const d = JSON.parse(ev.data || '{}');
+        if (d && d.uiConfig) applyUiConfig(d.uiConfig, false);
+      } catch (_) {}
+    });
+    es.onerror = () => {
+      stopHubSse();
+      if (document.visibilityState !== 'hidden') {
+        hubSseRetryTimer = setTimeout(startHubSse, 5000);
+      }
+    };
+  } catch (_) {}
+}
+
 loadNote();
 fetchNotifications();
 scheduleNextPoll(true);
+setTimeout(startHubSse, 0);

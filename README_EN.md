@@ -2,13 +2,14 @@
 
 # 🖥️ Desk Hub
 
-**Zero-dependency Windows desk dashboard, mini Stream Deck & unified notification center**  
-Built for old tablets, OLED phones & secondary displays — Proportional Scaling · Benchmarked Low-Heat · QR Instant Connect
+**Zero-dependency cross-platform desk dashboard, wireless compute dock, mini Stream Deck & unified notification center**  
+Built for old tablets, OLED phones & secondary displays — Proportional Scaling · Benchmarked Low-Heat · `<5ms` Persistent Agent · QR Connect
 
-[![Version](https://img.shields.io/badge/version-3.7.0-38bdf8?style=flat-square)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-3.8.0-38bdf8?style=flat-square)](./CHANGELOG.md)
+[![Desk Hub CI](https://github.com/Sansana50/desk-hub/actions/workflows/ci.yml/badge.svg)](https://github.com/Sansana50/desk-hub/actions/workflows/ci.yml)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-34d399?style=flat-square)](#project-structure)
-[![Node.js](https://img.shields.io/badge/node-%3E%3D22.5.0-818cf8?style=flat-square)](#requirements)
-[![Platform](https://img.shields.io/badge/host-Windows%2010%20%2F%2011-60a5fa?style=flat-square)](#quick-start)
+[![Node.js](https://img.shields.io/badge/node-%3E%3D18.0.0-818cf8?style=flat-square)](#quick-start)
+[![Platform](https://img.shields.io/badge/host-Windows%20%7C%20macOS%20%7C%20Linux-60a5fa?style=flat-square)](#quick-start)
 [![License: MIT](https://img.shields.io/badge/license-MIT-f5b942?style=flat-square)](./LICENSE)
 
 ### [🚀 Try Interactive Live Demo (No Install Required)](https://sansana50.github.io/desk-hub/?demo=1)
@@ -60,8 +61,8 @@ Unlike heavy web dashboards using full-screen `backdrop-filter` and continuous 6
 
 - **📐 True Proportional Scaling**: Root `rem` scaling (`960×600` landscape / `430×760` portrait baseline) adapts cleanly to any resolution and aspect ratio (7"–12" tablets, 4:3 iPads, 1080p/4K monitors, portrait phones) with crisp vector typography and per-device scale fine-tuning (`85%–122%`).
 - **🎨 5 Zero-Overhead Themes + Clock Preferences**: Instant CSS-variable switching between **Deep Ocean**, **OLED True Black (`#000`)**, **Warm Amber**, **Aurora Green**, and **Cyber Violet** (`?theme=oled` supported). Includes **12/24-hour toggle**, **Hide Seconds ultra-low-power mode**, and optional **Chinese Lunar Calendar**.
-- **⚡ Custom Quick Macros (Mini Stream Deck)**: Configure up to 6 custom control tiles right in Settings — trigger **Home Assistant / smart-home webhooks**, **Windows shortcuts** (Snipping Tool, Sound Settings, Calculator, Task Manager), **safe app/URI launch**, or tablet quick links.
-- **🎵 Real-Time Windows SMTC Media & Artwork**: Native PowerShell listener syncs Spotify, Apple Music, NetEase, QQ Music, PotPlayer, and browsers to both the compact dock and the full **Immersive Music Stage**.
+- **⚡ Custom Quick Macros + 📊 Live JSON Data Widgets**: Configure up to 6 Stream Deck buttons (Home Assistant webhooks, Windows shortcuts, safe PC URLs/apps, tablet links) and up to 4 **Custom JSON Widgets** fetched & cached server-side with dot-path extraction (`stargazers_count`, `data.items[0].temp`) — zero browser CORS issues.
+- **🎵 `<5ms` Persistent Host Agent + SSE Push + Cross-Platform**: On Windows, a single resident `host-agent.ps1` handles SMTC artwork and pre-compiled Win32 media/volume/clipboard RPC in `<5ms` paired with `GET /api/stream` SSE push; also runs natively on **macOS** and **Linux** hosts.
 - **🔔 Unified Notification Center + 1-Tap OTP Copy**: Reads Windows Toast notifications (Node `>= 22.5` built-in `node:sqlite`, graceful fallback on Node 18/20) + `/api/notify` webhook endpoint for SmsForwarder, MacroDroid, and AI agents.
 - **🧠 Smart Auto-Detection, Network I/O & Offline QR Connect**: Auto-discovers LAN & Tailscale URLs with a **zero-dependency terminal QR code** + `/qr` page + native **Windows System Tray (`tray.bat`)**; auto-scans all drives, supports NVIDIA + AMD/Intel fallback + real-time upload/download throughput (`netstat -e`), auto-hides uninstalled optional modules, and gracefully dims when host sleeps.
 - **👆 Native Touch Gestures, Keyboard Shortcuts & Bilingual UI**: Swipe left from right edge to open drawer, swipe right to close, swipe up to dismiss top banner, swipe left/right on Immersive Stage to skip tracks; `Space` / `M` / `N` / `S` / `F` / `Esc` shortcuts; auto-detected **English / 简体中文**.
@@ -112,18 +113,14 @@ Built-in IP allowlist permits only `localhost`, RFC1918 private LANs, and Tailsc
 
 ```text
 desk-hub/
-├── server.js               # Zero-dependency Node.js backend (telemetry, net I/O, SMTC, alerts, macros, QR)
+├── server.js               # Zero-dependency Node.js backend (telemetry, SSE, alerts, widgets, QR)
+├── host-agent.ps1          # Persistent Windows SMTC & <5ms Win32 RPC daemon
 ├── qr.js                   # Zero-dependency ISO/IEC 18004 QR Code encoder (terminal + SVG)
-├── media-watcher.ps1       # Native PowerShell Windows SMTC watcher
 ├── tray.ps1 / tray.bat     # Native Windows System Tray resident app
-├── public/
-│   ├── index.html          # Semantic HTML entry (supports GitHub Pages & standalone ?demo=1)
-│   ├── style.css           # Proportional rem stylesheet + 5 zero-overhead color themes
-│   ├── app.js              # Scaling engine, i18n, lunar calendar, gestures, shortcuts, macros & demo mode
-│   ├── highlight-card.css  # Public aurora highlight card stylesheet
-│   └── local-theme.css     # (gitignored) Optional local private skin override
-├── .github/workflows/      # GitHub Pages Live Demo workflow & Issue templates
-├── docs/screenshots/       # Sanitized showcase screenshots
+├── src/                    # Modular security, schema, OTP, proxy-safe weather, widgets & OS adapters
+├── public/                 # Zero-build frontend (supports GitHub Pages & standalone ?demo=1)
+├── test/                   # Built-in node:test unit & live HTTP integration test suite
+├── .github/workflows/      # Node 20/22 CI & GitHub Pages Live Demo workflows
 └── data/                   # (gitignored) Local runtime data & config.json
 ```
 

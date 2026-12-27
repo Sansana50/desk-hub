@@ -1,10 +1,12 @@
 {
   "name": "desk-hub",
-  "version": "3.7.0",
-  "description": "Zero-dependency Windows Desk Hub dashboard & unified notification center with proportional scaling, OLED/custom themes, Stream Deck macros, and QR connect.",
+  "version": "3.8.0",
+  "description": "Zero-dependency cross-platform Desk Hub dashboard, wireless PC compute dock & unified notification center with <5ms persistent host agent, SSE push, JSON widgets, Stream Deck macros, and QR connect.",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
+    "test": "node --test test/*.test.js",
+    "check": "node --check server.js && node --check qr.js && node --check src/security.js && node --check src/config-schema.js && node --check src/otp.js && node --check src/weather.js && node --check src/widgets.js && node --check src/platform.js && node --check public/app.js",
     "tray": "wscript.exe start-tray.vbs",
     "stop": "powershell -NoProfile -ExecutionPolicy Bypass -File stop-desk-hub.ps1",
     "firewall": "powershell -NoProfile -ExecutionPolicy Bypass -File allow-firewall.ps1",
@@ -12,7 +14,7 @@
     "uninstall-startup": "powershell -NoProfile -ExecutionPolicy Bypass -File uninstall-startup.ps1"
   },
   "engines": {
-    "node": ">=22.5.0"
+    "node": ">=18.0.0"
   },
   "repository": {
     "type": "git",
@@ -21,9 +23,12 @@
   "homepage": "https://github.com/Sansana50/desk-hub#readme",
   "keywords": [
     "desk-hub",
+    "desk-core",
     "dashboard",
     "tablet",
     "windows",
+    "macos",
+    "linux",
     "smtc",
     "tailscale",
     "notifications",
