@@ -2,6 +2,11 @@
 
 All notable changes to **Desk Hub** are documented in this file.
 
+## [3.6.2] - 2026-12-27
+
+### Added
+- **Safe PC URL & Whitelisted App Launcher (`open-url:*`, `launch-app:*`, `pc-url` macro)**: Added strictly validated `http/https` browser launcher and built-in Windows tool / app-alias whitelist (invoked via `explorer.exe` without shell parsing) on `POST /api/action` and `customActions`, keeping Desk Hub 100% zero-dependency while enabling one-tap or remote Desk Core voice launching (e.g. Bilibili, YouTube, GitHub, Calculator, Snipping Tool, Task Manager, Steam, VS Code, and user-defined custom macros).
+
 ## [3.6.1] - 2026-12-26
 
 ### Improved

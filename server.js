@@ -291,7 +291,7 @@ function isRequestAuthorized(req, parsedUrl) {
 }
 
 const state = {
-  appVersion: '3.6.1',
+  appVersion: '3.6.2',
   authRequired: !!getAuthToken(),
   uiConfig: { ...DEFAULT_UI_CONFIG, services: { ...DEFAULT_UI_CONFIG.services }, customActions: [] },
   detected: {
@@ -374,7 +374,7 @@ function normalizeUiConfig(raw) {
   const customActions = Array.isArray(u.customActions)
     ? u.customActions.slice(0, 6).map((a, idx) => {
         if (!a || typeof a !== 'object') return null;
-        const type = ['webhook', 'app', 'key', 'url'].includes(a.type) ? a.type : 'webhook';
+        const type = ['webhook', 'app', 'key', 'url', 'pc-url'].includes(a.type) ? a.type : 'webhook';
         const label = String(a.label || '').trim().slice(0, 18);
         const target = String(a.target || '').trim().slice(0, 320);
         if (!label || !target) return null;
@@ -1046,6 +1046,10 @@ async function executeCustomAction(actionId) {
     return { ok: true, msg: '已打开链接: ' + act.label, openUrl: act.target };
   }
 
+  if (act.type === 'pc-url') {
+    return openPcUrl(act.target, act.label);
+  }
+
   if (act.type === 'key') {
     const k = act.target.toLowerCase();
     if (k === 'snip') {
@@ -1113,8 +1117,116 @@ async function executeCustomAction(actionId) {
   return { ok: false, msg: '未知操作类型' };
 }
 
+// ==================== 安全网页与白名单应用启动器（仅走 explorer.exe，防 Shell 注入） ====================
+const SAFE_PC_APP_MAP = {
+  // Windows 内置工具
+  'calc': { target: 'calculator:', label: '计算器' },
+  'calculator': { target: 'calculator:', label: '计算器' },
+  '计算器': { target: 'calculator:', label: '计算器' },
+  'snip': { target: 'ms-screenclip:', label: '截图工具' },
+  'screenshot': { target: 'ms-screenclip:', label: '截图工具' },
+  '截图': { target: 'ms-screenclip:', label: '截图工具' },
+  '截图工具': { target: 'ms-screenclip:', label: '截图工具' },
+  'taskmgr': { target: 'taskmgr.exe', label: '任务管理器' },
+  '任务管理器': { target: 'taskmgr.exe', label: '任务管理器' },
+  'sound': { target: 'ms-settings:sound', label: '声音设置' },
+  '声音设置': { target: 'ms-settings:sound', label: '声音设置' },
+  '音频设置': { target: 'ms-settings:sound', label: '声音设置' },
+  'settings': { target: 'ms-settings:', label: '系统设置' },
+  '系统设置': { target: 'ms-settings:', label: '系统设置' },
+  '设置': { target: 'ms-settings:', label: '系统设置' },
+  'notepad': { target: 'notepad.exe', label: '记事本' },
+  '记事本': { target: 'notepad.exe', label: '记事本' },
+  'explorer': { target: 'explorer.exe', label: '文件资源管理器' },
+  '文件资源管理器': { target: 'explorer.exe', label: '文件资源管理器' },
+  '资源管理器': { target: 'explorer.exe', label: '文件资源管理器' },
+  '此电脑': { target: 'explorer.exe', label: '文件资源管理器' },
+  // 常见桌面协议 / 浏览器
+  'edge': { target: 'msedge.exe', label: 'Edge 浏览器' },
+  '浏览器': { target: 'msedge.exe', label: 'Edge 浏览器' },
+  'steam': { target: 'steam://open/main', label: 'Steam' },
+  'vscode': { target: 'vscode://', label: 'VS Code' },
+  'code': { target: 'vscode://', label: 'VS Code' },
+  // 常用安全网站快捷别名
+  'bilibili': { target: 'https://www.bilibili.com', label: 'B 站' },
+  'b站': { target: 'https://www.bilibili.com', label: 'B 站' },
+  '哔哩哔哩': { target: 'https://www.bilibili.com', label: 'B 站' },
+  'youtube': { target: 'https://www.youtube.com', label: 'YouTube' },
+  '油管': { target: 'https://www.youtube.com', label: 'YouTube' },
+  'github': { target: 'https://github.com', label: 'GitHub' },
+  'zhihu': { target: 'https://www.zhihu.com', label: '知乎' },
+  '知乎': { target: 'https://www.zhihu.com', label: '知乎' },
+  'douyin': { target: 'https://www.douyin.com', label: '抖音' },
+  '抖音': { target: 'https://www.douyin.com', label: '抖音' },
+  'weibo': { target: 'https://weibo.com', label: '微博' },
+  '微博': { target: 'https://weibo.com', label: '微博' },
+  'music': { target: 'https://music.163.com', label: '网易云音乐' },
+  'cloudmusic': { target: 'https://music.163.com', label: '网易云音乐' },
+  '网易云': { target: 'https://music.163.com', label: '网易云音乐' },
+  '网易云音乐': { target: 'https://music.163.com', label: '网易云音乐' },
+  'deepseek': { target: 'https://chat.deepseek.com', label: 'DeepSeek' },
+  'baidu': { target: 'https://www.baidu.com', label: '百度' },
+  '百度': { target: 'https://www.baidu.com', label: '百度' },
+  'google': { target: 'https://www.google.com', label: 'Google' },
+  '谷歌': { target: 'https://www.google.com', label: 'Google' }
+};
+
+function openPcUrl(rawUrl, label = '') {
+  const s = String(rawUrl || '').trim();
+  if (!s || s.length > 600 || /[\r\n\0]/.test(s)) {
+    return { ok: false, msg: '网址格式无效，已拒绝打开' };
+  }
+  let parsed;
+  try {
+    parsed = new URL(s);
+  } catch (_) {
+    return { ok: false, msg: '网址解析失败，仅支持完整的 http/https 链接' };
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return { ok: false, msg: '安全限制：仅允许在电脑浏览器打开 http/https 网址' };
+  }
+  // 直接交由 explorer.exe 唤起默认浏览器，完全不经过 cmd/powershell 解释器
+  execFile('explorer.exe', [parsed.toString()], { windowsHide: true }, () => {});
+  return { ok: true, msg: label ? `已在电脑打开 ${label}` : `已在电脑浏览器打开 ${parsed.hostname}`, url: parsed.toString() };
+}
+
+async function launchPcApp(rawAlias) {
+  const alias = String(rawAlias || '').trim();
+  if (!alias || alias.length > 64 || /[&|;<>`$\r\n\0]/.test(alias)) {
+    return { ok: false, msg: '应用别名包含非法字符，已拒绝执行' };
+  }
+  const low = alias.toLowerCase();
+
+  // 1) 优先匹配用户自己在设置中配置好的自定义快捷宏（按 id 或名称）
+  const customList = (appConfig.ui && Array.isArray(appConfig.ui.customActions)) ? appConfig.ui.customActions : [];
+  const customHit = customList.find(a =>
+    a && (String(a.id || '').toLowerCase() === low || String(a.label || '').trim().toLowerCase() === low)
+  );
+  if (customHit) {
+    return await executeCustomAction(customHit.id);
+  }
+
+  // 2) 匹配内置安全白名单应用/系统工具
+  const entry = SAFE_PC_APP_MAP[low] || SAFE_PC_APP_MAP[alias];
+  if (!entry) {
+    return { ok: false, msg: `未在安全白名单中找到「${alias}」，可在 Desk Hub 设置中添加自定义快捷按钮后调用` };
+  }
+  if (/^https?:\/\//i.test(entry.target)) {
+    return openPcUrl(entry.target, entry.label);
+  }
+  execFile('explorer.exe', [entry.target], { windowsHide: true }, () => {});
+  return { ok: true, msg: `已在电脑打开 ${entry.label}` };
+}
+
 async function handleAction(action) {
-  switch (action) {
+  const actStr = String(action || '').trim();
+  if (actStr.startsWith('open-url:')) {
+    return openPcUrl(actStr.slice(9));
+  }
+  if (actStr.startsWith('launch-app:')) {
+    return await launchPcApp(actStr.slice(11));
+  }
+  switch (actStr) {
     case 'media-playpause':
       await sendVirtualKey('0xB3');
       return { ok: true, msg: '已切换播放/暂停' };
