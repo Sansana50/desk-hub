@@ -22,6 +22,7 @@ const NOTIFY_FILE = path.join(DATA_DIR, 'notifications.json');
 const CONFIG_FILE = path.join(DATA_DIR, 'config.json');
 const WEATHER_CACHE_FILE = path.join(DATA_DIR, 'weather_cache.json');
 const COVER_FILE = path.join(DATA_DIR, 'media_cover.bin');
+const MEMORY_DIR = path.resolve(process.env.DESK_MEMORY_DIR || path.join(os.homedir(), 'Documents', 'DeskMemory'));
 const MEDIA_WATCHER = path.join(__dirname, 'media-watcher.ps1');
 const WPN_SRC = path.join(process.env.LOCALAPPDATA || '', 'Microsoft', 'Windows', 'Notifications', 'wpndatabase.db');
 const WPN_CACHE = path.join(DATA_DIR, 'wpn_cache.db');
@@ -291,7 +292,7 @@ function isRequestAuthorized(req, parsedUrl) {
 }
 
 const state = {
-  appVersion: '3.6.2',
+  appVersion: '3.7.0',
   authRequired: !!getAuthToken(),
   uiConfig: { ...DEFAULT_UI_CONFIG, services: { ...DEFAULT_UI_CONFIG.services }, customActions: [] },
   detected: {
@@ -332,6 +333,13 @@ const state = {
     count: 0,
     latestId: '',
     latest: null
+  },
+  memoryMeta: {
+    exists: false,
+    dir: MEMORY_DIR,
+    version: '',
+    fileCount: 0,
+    updatedAt: 0
   },
   weather: null,
   media: {
@@ -1144,6 +1152,7 @@ const SAFE_PC_APP_MAP = {
   // 常见桌面协议 / 浏览器
   'edge': { target: 'msedge.exe', label: 'Edge 浏览器' },
   '浏览器': { target: 'msedge.exe', label: 'Edge 浏览器' },
+  'muse': { target: 'hatch:', label: 'Muse' },
   'steam': { target: 'steam://open/main', label: 'Steam' },
   'vscode': { target: 'vscode://', label: 'VS Code' },
   'code': { target: 'vscode://', label: 'VS Code' },
@@ -1282,6 +1291,88 @@ Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; pu
   }
 }
 
+// ==================== 共享生活记忆目录 (DeskMemory，供 Muse / Desk Core 双向同步) ====================
+const MEMORY_PRIORITY = { 'schedule.md': 1, 'profile.md': 2, 'memo.md': 3 };
+
+function readDeskMemorySnapshot() {
+  if (!fs.existsSync(MEMORY_DIR)) {
+    state.memoryMeta = { exists: false, dir: MEMORY_DIR, version: '', fileCount: 0, updatedAt: 0 };
+    return { ok: true, exists: false, dir: MEMORY_DIR, version: '', updatedAt: 0, files: [] };
+  }
+  try {
+    const entries = fs.readdirSync(MEMORY_DIR, { withFileTypes: true })
+      .filter(e => e.isFile() && /\.(md|txt)$/i.test(e.name) && !e.name.startsWith('.'))
+      .sort((a, b) => {
+        const pa = MEMORY_PRIORITY[a.name.toLowerCase()] || 99;
+        const pb = MEMORY_PRIORITY[b.name.toLowerCase()] || 99;
+        return pa - pb || a.name.localeCompare(b.name);
+      })
+      .slice(0, 10);
+
+    const files = [];
+    const sigParts = [];
+    let latestMtime = 0;
+    let totalChars = 0;
+    for (const ent of entries) {
+      const full = path.join(MEMORY_DIR, ent.name);
+      const st = fs.statSync(full);
+      const mtimeMs = Math.round(st.mtimeMs || 0);
+      if (mtimeMs > latestMtime) latestMtime = mtimeMs;
+      sigParts.push(`${ent.name}:${mtimeMs}:${st.size}`);
+      let content = '';
+      try {
+        content = fs.readFileSync(full, 'utf8').replace(/\r\n/g, '\n').trim();
+      } catch (_) {}
+      if (content.length > 6000) content = content.slice(0, 6000) + '\n…(已截断)';
+      if (totalChars + content.length > 20000) {
+        const remain = Math.max(0, 20000 - totalChars);
+        content = remain > 80 ? (content.slice(0, remain) + '\n…') : '';
+      }
+      totalChars += content.length;
+      if (content) {
+        files.push({ name: ent.name, content, mtimeMs, size: st.size });
+      }
+    }
+    const version = sigParts.join('|');
+    state.memoryMeta = { exists: true, dir: MEMORY_DIR, version, fileCount: files.length, updatedAt: latestMtime };
+    return { ok: true, exists: true, dir: MEMORY_DIR, version, updatedAt: latestMtime, files };
+  } catch (err) {
+    return { ok: false, exists: false, dir: MEMORY_DIR, version: '', updatedAt: 0, files: [], msg: err && err.message };
+  }
+}
+
+function appendDeskMemoryNote(rawText, rawFile = 'memo.md') {
+  const cleanText = String(rawText || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 300);
+  if (!cleanText) return { ok: false, msg: '备忘内容为空' };
+  const fileName = String(rawFile || 'memo.md').trim();
+  if (!/^[a-zA-Z0-9_\-\u4e00-\u9fa5]{1,32}\.(md|txt)$/.test(fileName)) {
+    return { ok: false, msg: '非法记忆文件名' };
+  }
+  const full = path.normalize(path.join(MEMORY_DIR, fileName));
+  if (!full.startsWith(MEMORY_DIR + path.sep)) {
+    return { ok: false, msg: '路径越界，已拒绝写入' };
+  }
+  try {
+    if (!fs.existsSync(MEMORY_DIR)) fs.mkdirSync(MEMORY_DIR, { recursive: true });
+    if (!fs.existsSync(full)) {
+      fs.writeFileSync(full, `# 近期事项与双向备忘 (Muse ⇄ Desk Core)\n\n`, 'utf8');
+    }
+    const d = new Date();
+    const pad = n => String(n).padStart(2, '0');
+    const stamp = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    const prev = fs.readFileSync(full, 'utf8');
+    const sep = prev.length > 0 && !prev.endsWith('\n') ? '\n' : '';
+    fs.appendFileSync(full, `${sep}- [${stamp}] ${cleanText}\n`, 'utf8');
+    const snap = readDeskMemorySnapshot();
+    return { ok: true, file: fileName, version: snap.version, updatedAt: snap.updatedAt, msg: `已同步写入共享记忆 ${fileName}` };
+  } catch (err) {
+    return { ok: false, msg: '写入共享记忆失败：' + (err && err.message) };
+  }
+}
+
+readDeskMemorySnapshot();
+setInterval(() => { try { readDeskMemorySnapshot(); } catch (_) {} }, 10000);
+
 function sendJson(res, code, obj) {
   const buf = Buffer.from(JSON.stringify(obj), 'utf8');
   res.writeHead(code, {
@@ -1370,7 +1461,8 @@ const server = http.createServer(async (req, res) => {
   const isProtectedApi =
     (urlPath.startsWith('/api/') && req.method === 'POST') ||
     (urlPath === '/api/notify') ||
-    (urlPath === '/api/clipboard');
+    (urlPath === '/api/clipboard') ||
+    (urlPath === '/api/memory');
   if (isProtectedApi && !isRequestAuthorized(req, parsedUrl)) {
     return sendJson(res, 401, { ok: false, authError: true, msg: '访问口令无效，请在设置中填写 DESK_HUB_TOKEN' });
   }
@@ -1463,6 +1555,16 @@ const server = http.createServer(async (req, res) => {
     const ps = `$t=[System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${b64}')); Set-Clipboard -Value $t`;
     const r = await runExec('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], 3500);
     return sendJson(res, 200, { ok: r.ok, msg: r.ok ? '已写入主力机剪贴板' : '写入失败' });
+  }
+
+  if (urlPath === '/api/memory' && req.method === 'GET') {
+    return sendJson(res, 200, readDeskMemorySnapshot());
+  }
+
+  if (urlPath === '/api/memory/append' && req.method === 'POST') {
+    const body = await readJsonBody(req);
+    const result = appendDeskMemoryNote(body.text || body.content || '', body.file || 'memo.md');
+    return sendJson(res, result.ok ? 200 : 400, result);
   }
 
   if (urlPath === '/api/notes' && req.method === 'GET') {

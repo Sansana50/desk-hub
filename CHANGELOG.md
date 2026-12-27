@@ -2,6 +2,12 @@
 
 All notable changes to **Desk Hub** are documented in this file.
 
+## [3.7.0] - 2026-12-27
+
+### Added
+- **Shared Life-Memory Folder Sync (`GET /api/memory`, `POST /api/memory/append`)**: Safely exposes a local Markdown folder (default `~/Documents/DeskMemory`, configurable via `DESK_MEMORY_DIR`) with change-fingerprint `memoryMeta` in `/api/status` and path-validated memo appending — allowing desktop assistants with file access (such as Muse) and `Desk Core` to share schedules, preferences, and memos bidirectionally while keeping `Desk Hub` 100% zero-dependency.
+- **Muse URI Launch Alias**: Added `muse` (`hatch:`) to the safe built-in launcher whitelist.
+
 ## [3.6.2] - 2026-12-27
 
 ### Added
