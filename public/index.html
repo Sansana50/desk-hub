@@ -38,8 +38,11 @@
       bootScale();
       var urlTheme = (location.search.match(/[?&]theme=(ocean|oled|amber|aurora|cyber)/i) || [])[1];
       var savedTheme = urlTheme || localStorage.getItem('deskHub_theme') || 'ocean';
+      var urlFace = (location.search.match(/[?&]face=(minimal|flip|analog)/i) || [])[1];
+      var savedFace = urlFace || localStorage.getItem('deskHub_clockFace') || 'minimal';
       document.addEventListener('DOMContentLoaded', function () {
         document.body.setAttribute('data-theme', savedTheme);
+        document.body.setAttribute('data-face', savedFace);
       });
       var isStatic = location.protocol === 'file:' || /\.github\.io$/i.test(location.hostname) || /[?&]demo=(1|true)/i.test(location.search);
       if (!isStatic) {
@@ -138,6 +141,7 @@
 
   <div class="bg-orb a"></div>
   <div class="bg-orb b"></div>
+  <div class="hero-music-bg" id="hmBg" aria-hidden="true"></div>
 
   <div class="stage-wrap">
     <div class="desk-shell" id="appStage">
@@ -201,26 +205,91 @@
         </div>
       </header>
 
-      <!-- 正中央悬浮立体主视觉：极简大时钟 ↔ 听歌沉浸大封面 一键切换 -->
+      <!-- 无边界 Apple StandBy 主视觉：三表盘（极简大字 / 3D 翻页 / 极简指针） ↔ 全视口黑胶听歌沉浸舞台 -->
       <main class="hero-stage" id="heroStage">
-        <div class="hero-music-bg" id="hmBg"></div>
-
-        <div class="hero-clock-view">
+        <div class="hero-clock-view" id="heroClockView">
+          <!-- 表盘 1 & 2 共享日期栏 -->
           <div class="hero-date-sub">
             <span id="clockDate">--</span>
             <span class="clock-lunar" id="clockLunar"></span>
             <span class="hero-greet-dot" id="greetTxt">在线</span>
           </div>
 
-          <div class="hero-clock-row">
+          <!-- 表盘 1：Apple StandBy 巨型粗细反差大数字 -->
+          <div class="hero-clock-row face-minimal" onclick="cycleClockFace()" data-i18n-title="tipCycleFace" title="点击切换表盘样式（极简 / 3D 翻页 / 指针）">
             <span class="clock-hm-wrap">
               <span class="clock-hm-shadow" id="clockHMShadow" aria-hidden="true">--:--</span>
               <span class="clock-hm" id="clockHM">--:--</span>
             </span>
-            <span class="clock-s" id="clockS">00</span>
-            <span class="clock-ampm" id="clockAmPm"></span>
+            <span class="clock-side-meta">
+              <span class="clock-s" id="clockS">00</span>
+              <span class="clock-ampm" id="clockAmPm"></span>
+            </span>
           </div>
 
+          <!-- 表盘 2：经典 3D 机械翻页时钟 (Split-Flap Mechanical Clock) -->
+          <div class="face-flip" onclick="cycleClockFace()" data-i18n-title="tipCycleFace" title="点击切换表盘样式（极简 / 3D 翻页 / 指针）">
+            <div class="flip-unit" id="flipHourUnit">
+              <span class="flip-hinge l"></span><span class="flip-hinge r"></span>
+              <span class="flip-val" id="flipHour">--</span>
+            </div>
+            <span class="flip-sep" aria-hidden="true"><i></i><i></i></span>
+            <div class="flip-unit" id="flipMinUnit">
+              <span class="flip-hinge l"></span><span class="flip-hinge r"></span>
+              <span class="flip-val" id="flipMin">--</span>
+            </div>
+            <div class="flip-unit flip-sec" id="flipSecUnit">
+              <span class="flip-hinge l"></span><span class="flip-hinge r"></span>
+              <span class="flip-val" id="flipSec">00</span>
+            </div>
+          </div>
+
+          <!-- 表盘 3：Apple StandBy / Braun 极简模拟表盘 + 双栏信息卡 -->
+          <div class="face-analog">
+            <div class="analog-dial-wrap" onclick="cycleClockFace()" data-i18n-title="tipCycleFace" title="点击切换表盘样式（极简 / 3D 翻页 / 指针）">
+              <svg class="analog-svg" viewBox="0 0 240 240" aria-hidden="true">
+                <defs>
+                  <radialGradient id="dialFaceGrad" cx="38%" cy="30%" r="72%">
+                    <stop offset="0%" stop-color="rgba(255,255,255,0.08)"/>
+                    <stop offset="100%" stop-color="rgba(0,0,0,0.42)"/>
+                  </radialGradient>
+                </defs>
+                <circle class="dial-ring-outer" cx="120" cy="120" r="114"/>
+                <circle class="dial-bg" cx="120" cy="120" r="108" fill="url(#dialFaceGrad)"/>
+                <g class="dial-ticks" id="analogTicks"></g>
+                <g class="hand-hour" id="handHour">
+                  <rect x="116.6" y="56" width="6.8" height="68" rx="3.4"/>
+                </g>
+                <g class="hand-min" id="handMin">
+                  <rect x="117.5" y="30" width="5" height="94" rx="2.5"/>
+                </g>
+                <g class="hand-sec" id="handSec">
+                  <line x1="120" y1="142" x2="120" y2="26"/>
+                  <circle cx="120" cy="120" r="4.5"/>
+                </g>
+                <circle class="dial-pin" cx="120" cy="120" r="2.2"/>
+              </svg>
+            </div>
+            <div class="analog-info">
+              <div class="analog-kicker">
+                <span id="analogGreet">在线</span>
+                <span class="hw-sep">·</span>
+                <span id="analogDigital">--:--</span>
+              </div>
+              <div class="analog-date" id="analogDate">--</div>
+              <div class="analog-sub" id="analogSub">--</div>
+              <div class="analog-weather" onclick="openSettingsModal('weather')" data-i18n-title="tipWeather" title="点击切换天气城市">
+                <span class="analog-w-icon" id="analogWIcon">⛅</span>
+                <span class="analog-w-temp" id="analogWTemp">--°</span>
+                <div class="analog-w-meta">
+                  <div class="analog-w-top"><span id="analogWCond">--</span> · <span class="w-city-inline" id="analogWCity">--</span></div>
+                  <div class="analog-w-detail" id="analogWDetail">--</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 表盘 1 & 2 共享悬浮天气胶囊 -->
           <div class="hero-weather-sub" onclick="openSettingsModal('weather')" data-i18n-title="tipWeather" title="点击切换天气城市">
             <span class="w-icon-inline" id="wIcon">⛅</span>
             <span class="w-temp-inline" id="wTemp">--°</span>
@@ -229,6 +298,13 @@
             <span class="w-city-inline" id="wCity" data-i18n="autoLocate">自动定位</span>
             <span class="hw-sep">·</span>
             <span class="w-detail-inline" id="wDetail">--</span>
+          </div>
+
+          <!-- 极克制表盘切换指示条 -->
+          <div class="face-switcher" role="tablist" aria-label="Clock Face">
+            <button class="face-dot active" data-face-btn="minimal" onclick="pickClockFace('minimal')" data-i18n="faceMinimal">极简</button>
+            <button class="face-dot" data-face-btn="flip" onclick="pickClockFace('flip')" data-i18n="faceFlip">翻页</button>
+            <button class="face-dot" data-face-btn="analog" onclick="pickClockFace('analog')" data-i18n="faceAnalog">指针</button>
           </div>
 
           <div class="offline-pill" id="offlinePill" data-i18n="hostOfflineMsg">💤 主机已休眠或离线 · 自动重连中…</div>
@@ -244,13 +320,20 @@
           </div>
 
           <div class="hm-showcase">
-            <div class="hm-cover-box" id="hmCoverBox">
-              <img class="hm-cover-img" id="hmCoverImg" alt="Album Cover" />
-              <span class="hm-cover-ph" id="hmCoverPh"><svg class="ui-ico ph-disc" viewBox="0 0 24 24" aria-hidden="true"><use href="#ico-disc" xlink:href="#ico-disc"></use></svg></span>
+            <div class="hm-vinyl-stage" id="hmVinylStage">
+              <div class="hm-vinyl" id="hmVinyl" aria-hidden="true">
+                <div class="hm-vinyl-grooves"></div>
+                <div class="hm-vinyl-label" id="hmVinylLabel"></div>
+                <div class="hm-vinyl-hole"></div>
+              </div>
+              <div class="hm-cover-box" id="hmCoverBox">
+                <img class="hm-cover-img" id="hmCoverImg" alt="Album Cover" />
+                <span class="hm-cover-ph" id="hmCoverPh"><svg class="ui-ico ph-disc" viewBox="0 0 24 24" aria-hidden="true"><use href="#ico-disc" xlink:href="#ico-disc"></use></svg></span>
+              </div>
             </div>
             <div class="hm-meta">
               <div class="hm-source-pill">
-                <svg class="ui-ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#ico-music" xlink:href="#ico-music"></use></svg>
+                <span class="eq-bars" id="hmEqBars" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
                 <span id="hmSource" data-i18n="mediaWaiting">等待音乐播放</span>
               </div>
               <div class="hm-title" id="hmTitle" data-i18n="mediaNone">当前未播放媒体</div>
@@ -264,19 +347,23 @@
                 </div>
               </div>
               <div class="hm-ctrls">
-                <button class="m-btn" onclick="doAction('media-prev')" aria-label="Previous"><span class="ico"><svg class="ui-ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#ico-prev" xlink:href="#ico-prev"></use></svg></span></button>
-                <button class="m-btn primary" onclick="doAction('media-playpause')" aria-label="Play/Pause"><span class="ico" id="hmPlayIco"><svg class="ui-ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#ico-play" xlink:href="#ico-play"></use></svg></span></button>
-                <button class="m-btn" onclick="doAction('media-next')" aria-label="Next"><span class="ico"><svg class="ui-ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#ico-next" xlink:href="#ico-next"></use></svg></span></button>
-                <button class="m-btn" onclick="doAction('vol-down')" aria-label="Volume Down"><span class="ico"><svg class="ui-ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#ico-vol-down" xlink:href="#ico-vol-down"></use></svg></span></button>
-                <button class="m-btn" onclick="doAction('vol-mute')" aria-label="Mute"><span class="ico"><svg class="ui-ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#ico-vol-mute" xlink:href="#ico-vol-mute"></use></svg></span></button>
-                <button class="m-btn" onclick="doAction('vol-up')" aria-label="Volume Up"><span class="ico"><svg class="ui-ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#ico-vol-up" xlink:href="#ico-vol-up"></use></svg></span></button>
+                <div class="hm-transport">
+                  <button class="m-btn ghost" onclick="doAction('media-prev')" aria-label="Previous"><span class="ico"><svg class="ui-ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#ico-prev" xlink:href="#ico-prev"></use></svg></span></button>
+                  <button class="m-btn hero-play" onclick="doAction('media-playpause')" aria-label="Play/Pause"><span class="ico" id="hmPlayIco"><svg class="ui-ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#ico-play" xlink:href="#ico-play"></use></svg></span></button>
+                  <button class="m-btn ghost" onclick="doAction('media-next')" aria-label="Next"><span class="ico"><svg class="ui-ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#ico-next" xlink:href="#ico-next"></use></svg></span></button>
+                </div>
+                <div class="hm-vol-group">
+                  <button class="m-btn ghost" onclick="doAction('vol-down')" aria-label="Volume Down"><span class="ico"><svg class="ui-ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#ico-vol-down" xlink:href="#ico-vol-down"></use></svg></span></button>
+                  <button class="m-btn ghost" onclick="doAction('vol-mute')" aria-label="Mute"><span class="ico"><svg class="ui-ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#ico-vol-mute" xlink:href="#ico-vol-mute"></use></svg></span></button>
+                  <button class="m-btn ghost" onclick="doAction('vol-up')" aria-label="Volume Up"><span class="ico"><svg class="ui-ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#ico-vol-up" xlink:href="#ico-vol-up"></use></svg></span></button>
+                </div>
               </div>
             </div>
           </div>
         </div>
       </main>
 
-      <!-- 底部单排悬浮座舱：唱片盒封面播放器 + 4 格立体硬件仪表 -->
+      <!-- 底部极简悬浮座舱：舒展唱片播放器 + 4 格精密仪器仪表 -->
       <section class="dock-single-row">
         <div class="glass-card np-card">
           <div class="np-ambient" id="npAmbient"></div>
@@ -294,49 +381,38 @@
               <div class="np-prog-track"><div class="np-prog-fill" id="npProgFill"></div></div>
             </div>
             <div class="np-ctrls">
-              <button class="m-btn" onclick="doAction('media-prev')" aria-label="Previous"><span class="ico"><svg class="ui-ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#ico-prev" xlink:href="#ico-prev"></use></svg></span></button>
-              <button class="m-btn primary" id="npPlayBtn" onclick="doAction('media-playpause')" aria-label="Play/Pause"><span class="ico" id="npPlayIco"><svg class="ui-ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#ico-play" xlink:href="#ico-play"></use></svg></span></button>
-              <button class="m-btn" onclick="doAction('media-next')" aria-label="Next"><span class="ico"><svg class="ui-ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#ico-next" xlink:href="#ico-next"></use></svg></span></button>
-              <button class="m-btn vol-btn" onclick="doAction('vol-down')" aria-label="Volume Down"><span class="ico"><svg class="ui-ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#ico-vol-down" xlink:href="#ico-vol-down"></use></svg></span></button>
-              <button class="m-btn vol-btn" onclick="doAction('vol-mute')" aria-label="Mute"><span class="ico"><svg class="ui-ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#ico-vol-mute" xlink:href="#ico-vol-mute"></use></svg></span></button>
-              <button class="m-btn vol-btn" onclick="doAction('vol-up')" aria-label="Volume Up"><span class="ico"><svg class="ui-ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#ico-vol-up" xlink:href="#ico-vol-up"></use></svg></span></button>
+              <button class="m-btn ghost" onclick="doAction('media-prev')" aria-label="Previous"><span class="ico"><svg class="ui-ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#ico-prev" xlink:href="#ico-prev"></use></svg></span></button>
+              <button class="m-btn primary dock-play" id="npPlayBtn" onclick="doAction('media-playpause')" aria-label="Play/Pause"><span class="ico" id="npPlayIco"><svg class="ui-ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#ico-play" xlink:href="#ico-play"></use></svg></span></button>
+              <button class="m-btn ghost" onclick="doAction('media-next')" aria-label="Next"><span class="ico"><svg class="ui-ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#ico-next" xlink:href="#ico-next"></use></svg></span></button>
             </div>
           </div>
         </div>
 
         <div class="hw-strip" onclick="openModal('modalHardware')">
           <div class="hw-tile" id="tileCpu">
-            <div class="hw-top">
-              <span class="hw-k">CPU</span>
-              <span class="hw-v" id="cpuVal">--%</span>
-            </div>
+            <div class="hw-head"><span class="hw-k">CPU</span><span class="hw-dot cpu"></span></div>
+            <div class="hw-v" id="cpuVal">--%</div>
             <div class="bar-track"><div class="bar-fill" id="cpuBar"></div></div>
             <div class="hw-sub" id="cpuSub">Processor</div>
           </div>
 
           <div class="hw-tile" id="tileGpu">
-            <div class="hw-top">
-              <span class="hw-k" id="gpuLabel">GPU</span>
-              <span class="hw-v" id="gpuTemp">--°</span>
-            </div>
+            <div class="hw-head"><span class="hw-k" id="gpuLabel">GPU</span><span class="hw-dot gpu"></span></div>
+            <div class="hw-v" id="gpuTemp">--°</div>
             <div class="bar-track"><div class="bar-fill gpu" id="gpuBar"></div></div>
             <div class="hw-sub" id="gpuSub">--</div>
           </div>
 
           <div class="hw-tile" id="tileRam">
-            <div class="hw-top">
-              <span class="hw-k" data-i18n="ramLabel">内存</span>
-              <span class="hw-v" id="ramVal">--%</span>
-            </div>
+            <div class="hw-head"><span class="hw-k" data-i18n="ramLabel">内存</span><span class="hw-dot ram"></span></div>
+            <div class="hw-v" id="ramVal">--%</div>
             <div class="bar-track"><div class="bar-fill ram" id="ramBar"></div></div>
             <div class="hw-sub" id="ramSub">-- / --G</div>
           </div>
 
           <div class="hw-tile" id="tileDisk">
-            <div class="hw-top">
-              <span class="hw-k" id="diskLabel">C 盘</span>
-              <span class="hw-v" id="diskVal">--G</span>
-            </div>
+            <div class="hw-head"><span class="hw-k" id="diskLabel">C 盘</span><span class="hw-dot disk"></span></div>
+            <div class="hw-v" id="diskVal">--G</div>
             <div class="bar-track"><div class="bar-fill" id="diskBar"></div></div>
             <div class="hw-sub" id="diskSub">--</div>
           </div>
@@ -605,6 +681,15 @@
             <button class="swatch-btn" data-theme-pick="amber" onclick="pickTheme('amber')"><span class="swatch-dot" style="background:#f59e0b;"></span><span data-i18n="themeAmber">暖琥珀</span></button>
             <button class="swatch-btn" data-theme-pick="aurora" onclick="pickTheme('aurora')"><span class="swatch-dot" style="background:#2dd4bf;"></span><span data-i18n="themeAurora">极光绿</span></button>
             <button class="swatch-btn" data-theme-pick="cyber" onclick="pickTheme('cyber')"><span class="swatch-dot" style="background:#c084fc;"></span><span data-i18n="themeCyber">赛博紫</span></button>
+          </div>
+        </div>
+
+        <div class="setting-row" style="flex-direction:column;align-items:stretch;">
+          <div class="setting-title" data-i18n="setFaceTitle">🕰 表盘风格（也可直接轻点主时钟切换）</div>
+          <div class="theme-swatches" id="faceSwatches">
+            <button class="swatch-btn" data-face-pick="minimal" onclick="pickClockFace('minimal')"><span data-i18n="faceMinimalFull">极简大字 (StandBy)</span></button>
+            <button class="swatch-btn" data-face-pick="flip" onclick="pickClockFace('flip')"><span data-i18n="faceFlipFull">3D 机械翻页时钟</span></button>
+            <button class="swatch-btn" data-face-pick="analog" onclick="pickClockFace('analog')"><span data-i18n="faceAnalogFull">极简模拟指针 + 双栏</span></button>
           </div>
         </div>
 

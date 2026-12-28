@@ -2,6 +2,19 @@
 
 All notable changes to **Desk Hub** are documented in this file.
 
+## [4.0.0] - 2026-12-28
+
+### Major Visual Overhaul — Borderless Apple StandBy Hardware Edition
+- **Frameless Atmospheric Obsidian Architecture (`style.css`)**: Stripped legacy heavy blue glossy frames and outer borders from the topbar and hero stage so timepieces float directly on an open, deep obsidian atmospheric canvas; unified pill-shaped ghost controls across the topbar and all 5 zero-overhead hardware themes (`ocean`, `oled`, `amber`, `aurora`, `cyber`).
+- **3 Horological StandBy Clock Faces (`clockFace: minimal | flip | analog`, tap clock or press `C` to cycle, `?face=...` supported)**:
+  - **StandBy Minimal (`minimal`)**: Monumental `11.2rem` sculptural bold-hour (`800`) + ultra-light-minute (`300`) editorial typography with smooth minute-change GPU roll-in, optical colon alignment, and floating seconds badge.
+  - **3D Mechanical Split-Flap (`flip`)**: Matte-obsidian physical split-flap cards with center hinge seam, metallic side pins, compact seconds tile, and pure-GPU `perspective(600px) rotateX()` flap-drop animation on value change.
+  - **Braun / StandBy Analog Split (`analog`)**: Pure-SVG 60-tick precision horological dial with sculpted luminous hands and warm-amber second hand (pure GPU `transform: rotate()`) paired side-by-side with an editorial date, lunar calendar, and weather widget (auto-stacking cleanly in portrait mode).
+- **Full-Viewport Immersive Vinyl Stage (`index.html`, `style.css`, `app.js`)**:
+  - Upgraded the zero-blur `24×24` offscreen `<canvas>` ambient cover engine (`1.68×` chroma / `0.86×` luminance) to bathe the **entire viewport** in lush, vibrant album colors while keeping `0 backdrop-filter` and `0 filter: blur()`.
+  - Added a physical concentric-grooved black vinyl disc that glides gracefully out from behind the album sleeve with subtle GPU spin + a 4-bar GPU `scaleY` audio equalizer strictly gated to active playback in immersive mode (0 idle GPU cost in Clock / StandBy modes), paired with a bright circular hero Play/Pause button and grouped volume pill.
+- **Uncluttered Floating Dock**: Streamlined bottom media dock to 3 focused transport buttons (circular hero Play/Pause + ghost Prev/Next) for dramatically wider unobstructed track titles, and redesigned the 4 hardware tiles into precision instrument capsules with top accent status LEDs, prominent `1.48rem` primary readouts, and slim GPU `scaleX` gauges.
+
 ## [3.9.0] - 2026-12-28
 
 ### Improved & Optimized (UI, Motion & GPU Thermal Craftsmanship)

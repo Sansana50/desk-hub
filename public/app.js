@@ -3,7 +3,7 @@
 
 'use strict';
 
-const APP_VERSION = '3.9.0';
+const APP_VERSION = '4.0.0';
 let loadedServerVersion = null;
 const $ = id => document.getElementById(id);
 
@@ -74,11 +74,11 @@ function buildAmbientCoverWash(coverUrl, onDone) {
               r += src[idx]; g += src[idx + 1]; b += src[idx + 2];
             }
             r /= 9; g /= 9; b /= 9;
-            // 提饱和 1.36x + 压暗至舒适舞台底色 0.62x
+            // 提饱和 1.68x + 保留丰盈色彩明度 0.86x，彻底告别死灰背景
             const luma = 0.299 * r + 0.587 * g + 0.114 * b;
-            r = (luma + (r - luma) * 1.36) * 0.62;
-            g = (luma + (g - luma) * 1.36) * 0.62;
-            b = (luma + (b - luma) * 1.36) * 0.62;
+            r = (luma + (r - luma) * 1.68) * 0.86;
+            g = (luma + (g - luma) * 1.68) * 0.86;
+            b = (luma + (b - luma) * 1.68) * 0.86;
             const outIdx = (y * W + x) * 4;
             dst[outIdx] = r;
             dst[outIdx + 1] = g;
@@ -297,6 +297,14 @@ const I18N = {
     btnManageMacros: '⚙️ 管理',
     detNetTitle: '🌐 实时网络吞吐',
     setThemeTitle: '🎨 主题色板（零功耗纯变量切换）',
+    setFaceTitle: '🕰 表盘风格（也可直接轻点主时钟切换）',
+    tipCycleFace: '点击切换表盘样式（极简 / 3D 翻页 / 指针）',
+    faceMinimal: '极简',
+    faceFlip: '翻页',
+    faceAnalog: '指针',
+    faceMinimalFull: '极简大字 (StandBy)',
+    faceFlipFull: '3D 机械翻页时钟',
+    faceAnalogFull: '极简模拟指针 + 双栏',
     themeOcean: '深海蓝',
     themeOled: 'OLED 纯黑',
     themeAmber: '暖琥珀',
@@ -476,6 +484,14 @@ const I18N = {
     btnManageMacros: '⚙️ Edit',
     detNetTitle: '🌐 Real-Time Network I/O',
     setThemeTitle: '🎨 Color Theme (Zero-Overhead CSS Variables)',
+    setFaceTitle: '🕰 Clock Face (or tap the main clock to cycle)',
+    tipCycleFace: 'Tap to switch clock face (Minimal / Flip / Analog)',
+    faceMinimal: 'Minimal',
+    faceFlip: 'Flip',
+    faceAnalog: 'Analog',
+    faceMinimalFull: 'StandBy Minimal',
+    faceFlipFull: '3D Split-Flap Flip',
+    faceAnalogFull: 'Minimal Analog + Split',
     themeOcean: 'Deep Ocean',
     themeOled: 'OLED True Black',
     themeAmber: 'Warm Amber',
@@ -551,10 +567,12 @@ let activeDrawerTab = 'notify';
 let consecutivePollFails = 0;
 
 const URL_THEME = ((location.search.match(/[?&]theme=(ocean|oled|amber|aurora|cyber)/i) || [])[1] || '').toLowerCase();
+const URL_FACE = ((location.search.match(/[?&]face=(minimal|flip|analog)/i) || [])[1] || '').toLowerCase();
 let uiCfg = {
   title: '桌面整合中心',
   lang: localStorage.getItem('deskHub_lang') || 'auto',
   theme: URL_THEME || localStorage.getItem('deskHub_theme') || 'ocean',
+  clockFace: URL_FACE || localStorage.getItem('deskHub_clockFace') || 'minimal',
   clock24h: localStorage.getItem('deskHub_clock24h') !== '0',
   showSeconds: localStorage.getItem('deskHub_showSec') !== '0',
   showLunar: localStorage.getItem('deskHub_showLunar') || 'auto',
@@ -717,6 +735,7 @@ function populateSettingsForm() {
   if ($('cfgIgnorePeers')) $('cfgIgnorePeers').value = (uiCfg.ignorePeers || []).join(', ');
   if ($('cfgAuthToken')) $('cfgAuthToken').value = localAuthToken;
   syncThemeUI();
+  syncClockFaceUI();
   syncClockPrefBtns();
   syncCfgSvcBtns();
   renderCustomActions();
@@ -742,6 +761,54 @@ function pickTheme(name) {
   applyTheme(name);
   const labelMap = { ocean: t('themeOcean'), oled: t('themeOled'), amber: t('themeAmber'), aurora: t('themeAurora'), cyber: t('themeCyber') };
   showToast((activeLang === 'en' ? 'Theme: ' : '主题已切换：') + (labelMap[name] || name));
+}
+
+// ==================== 3 套 Apple StandBy / Braun 硬件表盘切换 ====================
+const CLOCK_FACES = ['minimal', 'flip', 'analog'];
+
+function applyClockFace(face) {
+  const valid = CLOCK_FACES.includes(face) ? face : 'minimal';
+  uiCfg.clockFace = valid;
+  document.body.setAttribute('data-face', valid);
+  localStorage.setItem('deskHub_clockFace', valid);
+  syncClockFaceUI();
+  updateClock(true);
+}
+
+function syncClockFaceUI() {
+  const cur = uiCfg.clockFace || 'minimal';
+  document.querySelectorAll('[data-face-pick]').forEach(btn => {
+    btn.classList.toggle('active', btn.getAttribute('data-face-pick') === cur);
+  });
+  document.querySelectorAll('[data-face-btn]').forEach(btn => {
+    btn.classList.toggle('active', btn.getAttribute('data-face-btn') === cur);
+  });
+}
+
+function pickClockFace(face) {
+  applyClockFace(face);
+  const names = { minimal: t('faceMinimalFull'), flip: t('faceFlipFull'), analog: t('faceAnalogFull') };
+  showToast((activeLang === 'en' ? 'Clock Face: ' : '表盘已切换：') + (names[face] || face));
+}
+
+function cycleClockFace() {
+  const cur = uiCfg.clockFace || 'minimal';
+  const next = CLOCK_FACES[(CLOCK_FACES.indexOf(cur) + 1) % CLOCK_FACES.length];
+  pickClockFace(next);
+}
+
+function initAnalogDialTicks() {
+  const g = $('analogTicks');
+  if (!g || g.childElementCount > 0) return;
+  let html = '';
+  for (let i = 0; i < 60; i++) {
+    const major = i % 5 === 0;
+    const deg = i * 6;
+    const y1 = major ? 18 : 20;
+    const y2 = major ? 31 : 25;
+    html += `<line class="${major ? 'dial-tick-major' : 'dial-tick-minor'}" x1="120" y1="${y1}" x2="120" y2="${y2}" transform="rotate(${deg} 120 120)"/>`;
+  }
+  g.innerHTML = html;
 }
 
 function syncClockPrefBtns() {
@@ -1011,6 +1078,9 @@ function applyUiConfig(cfg, forceForm) {
   const localTheme = localStorage.getItem('deskHub_theme');
   if (!localTheme && uiCfg.theme) applyTheme(uiCfg.theme);
   else syncThemeUI();
+  const localFace = URL_FACE || localStorage.getItem('deskHub_clockFace');
+  if (!localFace && uiCfg.clockFace) applyClockFace(uiCfg.clockFace);
+  else syncClockFaceUI();
   syncClockPrefBtns();
   const localLangPref = localStorage.getItem('deskHub_lang');
   const effLang = resolveLang(localLangPref || uiCfg.lang);
@@ -1035,6 +1105,7 @@ async function saveServerUiConfig() {
     title: ($('cfgTitle').value || '').trim() || '桌面整合中心',
     lang: ($('cfgLang') && $('cfgLang').value) || 'auto',
     theme: uiCfg.theme || 'ocean',
+    clockFace: uiCfg.clockFace || 'minimal',
     clock24h: uiCfg.clock24h !== false,
     showSeconds: uiCfg.showSeconds !== false,
     showLunar: uiCfg.showLunar !== undefined ? uiCfg.showLunar : 'auto',
@@ -1221,7 +1292,18 @@ let cachedLunarStr = '';
 let lastNightCheckMin = -1;
 let lastRenderedClockKey = '';
 let lastRenderedHm = '';
+let lastFlipH = '';
+let lastFlipM = '';
+let lastFlipS = '';
 var nightInitDone = false;
+
+function triggerFlipAnim(unitId) {
+  const u = $(unitId);
+  if (!u) return;
+  u.classList.remove('flipping');
+  void u.offsetWidth;
+  u.classList.add('flipping');
+}
 
 function getLunarText(now) {
   const pref = uiCfg.showLunar;
@@ -1263,18 +1345,68 @@ function updateClock(force) {
   const showSec = uiCfg.showSeconds !== false && !standbyActive;
 
   // 隐藏秒数或处于屏保时同一分钟内跳过 DOM 写入，进一步降低待机帧率至 ~0.02 FPS
-  const clockKey = `${hm}|${ampm}|${showSec ? s : ''}|${activeLang}|${uiCfg.showLunar}|${standbyActive ? 1 : 0}`;
+  const activeFace = uiCfg.clockFace || 'minimal';
+  const clockKey = `${hm}|${ampm}|${showSec ? s : ''}|${activeLang}|${uiCfg.showLunar}|${standbyActive ? 1 : 0}|${activeFace}`;
   if (force || clockKey !== lastRenderedClockKey) {
     lastRenderedClockKey = clockKey;
     const dateStr = formatDateText(now);
+    const lunarTxt = getLunarText(now);
+    const greetStr = rawHr < 6 ? t('greetNight') : rawHr < 11 ? t('greetMorning') : rawHr < 14 ? t('greetNoon') : rawHr < 18 ? t('greetAfternoon') : t('greetEvening');
+    const [hhPart, mmPart] = hm.split(':');
+
     if (force || hm !== lastRenderedHm) {
+      const animateMin = !!lastRenderedHm && hm !== lastRenderedHm;
       lastRenderedHm = hm;
-      const [hhPart, mmPart] = hm.split(':');
-      const hmHtml = `${hhPart}<span class="clock-colon">:</span>${mmPart}`;
+      const hmHtml = `<span class="clk-h">${hhPart}</span><span class="clock-colon">:</span><span class="clk-m${animateMin ? ' clk-tick-pop' : ''}">${mmPart}</span>`;
       $('clockHM').innerHTML = hmHtml;
-      if ($('clockHMShadow')) $('clockHMShadow').innerHTML = hmHtml;
-      $('sbHM').innerHTML = hmHtml;
+      if ($('clockHMShadow')) $('clockHMShadow').innerHTML = `<span class="clk-h">${hhPart}</span><span class="clock-colon">:</span><span class="clk-m">${mmPart}</span>`;
+      $('sbHM').innerHTML = `<span class="clk-h">${hhPart}</span><span class="clock-colon">:</span><span class="clk-m">${mmPart}</span>`;
     }
+
+    // 表盘 2：3D 机械翻页时钟（仅当数值变更时触发单次 GPU 3D 翻页动画）
+    if (activeFace === 'flip' || force) {
+      if ($('flipHour') && (force || hhPart !== lastFlipH)) {
+        const shouldAnim = !!lastFlipH && hhPart !== lastFlipH;
+        lastFlipH = hhPart;
+        $('flipHour').textContent = hhPart;
+        if (shouldAnim) triggerFlipAnim('flipHourUnit');
+      }
+      if ($('flipMin') && (force || mmPart !== lastFlipM)) {
+        const shouldAnim = !!lastFlipM && mmPart !== lastFlipM;
+        lastFlipM = mmPart;
+        $('flipMin').textContent = mmPart;
+        if (shouldAnim) triggerFlipAnim('flipMinUnit');
+      }
+      if (showSec && $('flipSec') && (force || s !== lastFlipS)) {
+        const shouldAnim = !!lastFlipS && s !== lastFlipS;
+        lastFlipS = s;
+        $('flipSec').textContent = s;
+        if (shouldAnim) triggerFlipAnim('flipSecUnit');
+      }
+    }
+
+    // 表盘 3：Braun / Apple StandBy 极简模拟表盘（纯 GPU transform: rotate）
+    if (activeFace === 'analog' || force) {
+      const secNum = now.getSeconds();
+      const minNum = now.getMinutes();
+      const hrDeg = ((rawHr % 12) + minNum / 60) * 30;
+      const minDeg = (minNum + (showSec ? secNum / 60 : 0)) * 6;
+      if ($('handHour')) $('handHour').style.transform = `rotate(${hrDeg.toFixed(2)}deg)`;
+      if ($('handMin')) $('handMin').style.transform = `rotate(${minDeg.toFixed(2)}deg)`;
+      if (showSec && $('handSec')) $('handSec').style.transform = `rotate(${(secNum * 6).toFixed(1)}deg)`;
+      if ($('analogDate')) {
+        $('analogDate').textContent = activeLang === 'en'
+          ? `${MONTH_EN[now.getMonth()]} ${now.getDate()}`
+          : `${now.getMonth() + 1}月${now.getDate()}日`;
+      }
+      if ($('analogSub')) {
+        const wk = activeLang === 'en' ? WEEK_EN[now.getDay()] : WEEK_ZH[now.getDay()];
+        $('analogSub').textContent = lunarTxt ? `${wk} ${lunarTxt}` : wk;
+      }
+      if ($('analogGreet')) $('analogGreet').textContent = greetStr;
+      if ($('analogDigital')) $('analogDigital').textContent = is12h ? `${hm} ${ampm}` : hm;
+    }
+
     if (showSec) $('clockS').textContent = s;
     const ampmEl = $('clockAmPm');
     if (ampmEl) {
@@ -1282,7 +1414,7 @@ function updateClock(force) {
       ampmEl.classList.toggle('show', is12h);
     }
     $('clockDate').textContent = dateStr;
-    if ($('clockLunar')) $('clockLunar').textContent = getLunarText(now);
+    if ($('clockLunar')) $('clockLunar').textContent = lunarTxt;
 
     if (showSec) $('sbS').textContent = s;
     $('sbDate').textContent = dateStr;
@@ -1290,7 +1422,7 @@ function updateClock(force) {
     $('hmTime').textContent = is12h ? `${hm} ${ampm}` : hm;
     $('hmDate').textContent = dateStr;
 
-    $('greetTxt').textContent = rawHr < 6 ? t('greetNight') : rawHr < 11 ? t('greetMorning') : rawHr < 14 ? t('greetNoon') : rawHr < 18 ? t('greetAfternoon') : t('greetEvening');
+    $('greetTxt').textContent = greetStr;
   }
   if (nightInitDone && now.getMinutes() !== lastNightCheckMin) {
     lastNightCheckMin = now.getMinutes();
@@ -1494,6 +1626,9 @@ function renderMedia(m) {
   });
   $('npCoverBtn').classList.toggle('playing', !!(m && m.playing));
   $('hmCoverBox').classList.toggle('playing', !!(m && m.playing));
+  if ($('hmVinylStage')) $('hmVinylStage').classList.toggle('playing', !!(m && m.active && m.playing));
+  const eqParent = $('hmEqBars') && $('hmEqBars').parentElement;
+  if (eqParent) eqParent.classList.toggle('playing', !!(m && m.active && m.playing));
 
   if (!m || !m.active || (!m.title && !m.artist)) {
     $('npTitle').textContent = t('mediaNoneShort');
@@ -1537,6 +1672,7 @@ function renderMedia(m) {
       $('npCoverImg').src = coverUrl;
       $('detMediaCover').src = coverUrl;
       $('hmCoverImg').src = coverUrl;
+      if ($('hmVinylLabel')) $('hmVinylLabel').style.backgroundImage = `url("${coverUrl}")`;
       const reqKey = key;
       buildAmbientCoverWash(coverUrl, (ambientUrl) => {
         if (reqKey !== loadedCoverVer) return;
@@ -1639,7 +1775,14 @@ function renderWeather(w) {
   if (w.lowC != null && w.highC != null) parts.push(`${w.lowC}°~${w.highC}°`);
   if (w.rainProb != null && w.rainProb >= 30) parts.push(`${t('rainProb')} ${w.rainProb}%`);
   else if (w.humidity != null) parts.push(`${t('humidity')} ${w.humidity}%`);
-  $('wDetail').textContent = parts.join(' · ');
+  const detailTxt = parts.join(' · ');
+  $('wDetail').textContent = detailTxt;
+
+  if ($('analogWIcon')) $('analogWIcon').textContent = w.icon || '⛅';
+  if ($('analogWTemp')) $('analogWTemp').textContent = w.tempC + '°';
+  if ($('analogWCond')) $('analogWCond').textContent = condTxt;
+  if ($('analogWCity')) $('analogWCity').textContent = (w.city || t('autoLocate'));
+  if ($('analogWDetail')) $('analogWDetail').textContent = detailTxt;
 
   const briefW = `${w.icon || '⛅'} ${w.tempC}° ${condTxt} · ${w.city || ''}`;
   $('sbWeather').textContent = briefW;
@@ -2226,6 +2369,7 @@ function setImmersive(on, silent) {
   immersiveMode = !!on;
   localStorage.setItem('deskHub_immersive', immersiveMode ? '1' : '0');
   $('appStage').classList.toggle('immersive-mode', immersiveMode);
+  document.body.classList.toggle('immersive-mode', immersiveMode);
   $('btnImmersive').classList.toggle('active', immersiveMode);
   if (!silent) {
     showToast(immersiveMode
@@ -2620,6 +2764,7 @@ function triggerDemoNotification() {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.code === 'Space') { e.preventDefault(); doAction('media-playpause'); }
     else if (e.key === 'm' || e.key === 'M') toggleImmersive();
+    else if (e.key === 'c' || e.key === 'C') cycleClockFace();
     else if (e.key === 'n' || e.key === 'N') toggleNight();
     else if (e.key === 's' || e.key === 'S') { standbyActive ? exitStandby() : enterStandby(); }
     else if (e.key === 'f' || e.key === 'F') toggleFs();
@@ -2629,7 +2774,9 @@ function triggerDemoNotification() {
 })();
 
 // ==================== 启动初始化 ====================
+initAnalogDialTicks();
 applyTheme(uiCfg.theme || 'ocean');
+applyClockFace(uiCfg.clockFace || 'minimal');
 applyI18nDOM();
 setImmersive(immersiveMode, true);
 nightInitDone = true;

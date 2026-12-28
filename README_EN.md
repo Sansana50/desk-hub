@@ -5,7 +5,7 @@
 **Zero-dependency cross-platform desk dashboard, wireless compute dock, mini Stream Deck & unified notification center**  
 Built for old tablets, OLED phones & secondary displays — Proportional Scaling · Benchmarked Low-Heat · `<5ms` Persistent Agent · QR Connect
 
-[![Version](https://img.shields.io/badge/version-3.9.0-38bdf8?style=flat-square)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-4.0.0-38bdf8?style=flat-square)](./CHANGELOG.md)
 [![Desk Hub CI](https://github.com/Sansana50/desk-hub/actions/workflows/ci.yml/badge.svg)](https://github.com/Sansana50/desk-hub/actions/workflows/ci.yml)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-34d399?style=flat-square)](#project-structure)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D18.0.0-818cf8?style=flat-square)](#quick-start)
@@ -20,21 +20,25 @@ Built for old tablets, OLED phones & secondary displays — Proportional Scaling
 
 ---
 
-## 📸 Screenshots
+## 📸 Screenshots (v4.0 Borderless StandBy Edition)
 
-| Minimalist Clock Dashboard (16:10 Tablet) | 🎵 Immersive Music Stage |
+| StandBy Minimalist Clock (16:10 Tablet) | 🎵 Full-Viewport Vinyl Immersive Stage |
 | :---: | :---: |
 | ![Main Clock Dashboard](./docs/screenshots/main-clock.png) | ![Immersive Music Stage](./docs/screenshots/immersive-music.png) |
 
-| Unified Notification Drawer (Highlight Card + 1-Tap OTP) | ⚙️ Settings Center (Themes, Scaling, Macros & QR) |
+| 🕰 3D Mechanical Split-Flap Clock | ⌚ Braun / StandBy Minimal Analog Split |
+| :---: | :---: |
+| ![3D Mechanical Flip Clock](./docs/screenshots/face-flip.png) | ![Minimal Analog Split](./docs/screenshots/face-analog.png) |
+
+| Unified Notification Drawer (Highlight Card + 1-Tap OTP) | ⚙️ Settings Center (Faces, Themes, Macros & QR) |
 | :---: | :---: |
 | ![Notification Drawer](./docs/screenshots/notifications-drawer.png) | ![Settings Center](./docs/screenshots/settings-center.png) |
 
 <details>
-<summary>🎨 <b>Click to view OLED True Black / Warm Amber Themes & Portrait Mobile Layout</b></summary>
+<summary>🎨 <b>Click to view OLED True Black / Warm Amber Flip Theme & Portrait Mobile Layout</b></summary>
 <br/>
 
-| 🖤 OLED True Black (`#000` power-saving) | 🌅 Warm Amber Study Theme |
+| 🖤 OLED True Black (`#000` power-saving) | 🌅 Warm Amber Mechanical Flip |
 | :---: | :---: |
 | ![OLED True Black](./docs/screenshots/theme-oled.png) | ![Warm Amber](./docs/screenshots/theme-amber.png) |
 
@@ -60,7 +64,7 @@ Unlike heavy web dashboards using full-screen `backdrop-filter` and continuous 6
 ## ✨ Highlights
 
 - **📐 True Proportional Scaling**: Root `rem` scaling (`960×600` landscape / `430×760` portrait baseline) adapts cleanly to any resolution and aspect ratio (7"–12" tablets, 4:3 iPads, 1080p/4K monitors, portrait phones) with crisp vector typography and per-device scale fine-tuning (`85%–122%`).
-- **🎨 5 Zero-Overhead Themes + Clock Preferences**: Instant CSS-variable switching between **Deep Ocean**, **OLED True Black (`#000`)**, **Warm Amber**, **Aurora Green**, and **Cyber Violet** (`?theme=oled` supported). Includes **12/24-hour toggle**, **Hide Seconds ultra-low-power mode**, and optional **Chinese Lunar Calendar**.
+- **🎨 Borderless Apple StandBy Aesthetics + 3 Clock Faces + 5 Zero-Overhead Themes**: Frameless floating obsidian canvas with **StandBy Minimal (bold/light editorial digits)**, **3D Mechanical Split-Flap**, and **Braun-inspired Analog Split** clock faces (tap clock or press `C` to cycle; `?face=flip` / `?face=analog` supported), paired with **Deep Ocean**, **OLED True Black (`#000`)**, **Warm Amber**, **Aurora Green**, and **Cyber Violet** CSS-variable themes. Includes **12/24-hour toggle**, **Hide Seconds ultra-low-power mode**, and optional **Chinese Lunar Calendar**.
 - **⚡ Custom Quick Macros + 📊 Live JSON Data Widgets**: Configure up to 6 Stream Deck buttons (Home Assistant webhooks, Windows shortcuts, safe PC URLs/apps, tablet links) and up to 4 **Custom JSON Widgets** fetched & cached server-side with dot-path extraction (`stargazers_count`, `data.items[0].temp`) — zero browser CORS issues.
 - **🎵 `<5ms` Persistent Host Agent + SSE Push + Cross-Platform**: On Windows, a single resident `host-agent.ps1` handles SMTC artwork and pre-compiled Win32 media/volume/clipboard RPC in `<5ms` paired with `GET /api/stream` SSE push; also runs natively on **macOS** and **Linux** hosts.
 - **🔔 Unified Notification Center + 1-Tap OTP Copy**: Reads Windows Toast notifications (Node `>= 22.5` built-in `node:sqlite`, graceful fallback on Node 18/20) + `/api/notify` webhook endpoint for SmsForwarder, MacroDroid, and AI agents.

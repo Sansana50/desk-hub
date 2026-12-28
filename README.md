@@ -5,7 +5,7 @@
 **零依赖（Zero npm dependencies）的跨平台桌面副屏中控台、无线算力坞底座、轻量 Stream Deck 与统一通知中心**  
 专为闲置旧平板、OLED 旧手机与桌面副屏深度打磨 —— 等比例缩放 · 实测低温护屏 · `<5ms` 常驻管道 · 扫码即连
 
-[![Version](https://img.shields.io/badge/version-3.9.0-38bdf8?style=flat-square)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-4.0.0-38bdf8?style=flat-square)](./CHANGELOG.md)
 [![Desk Hub CI](https://github.com/Sansana50/desk-hub/actions/workflows/ci.yml/badge.svg)](https://github.com/Sansana50/desk-hub/actions/workflows/ci.yml)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-34d399?style=flat-square)](#项目结构)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D18.0.0-818cf8?style=flat-square)](#快速开始)
@@ -20,21 +20,25 @@
 
 ---
 
-## 📸 界面预览（脱敏实机展示）
+## 📸 界面预览（脱敏实机展示 · v4.0 无边界 StandBy 硬件风）
 
-| 极简立体大时钟（含原生农历 · 16:10） | 🎵 听歌沉浸大封面舞台 |
+| StandBy 极简大数字（无框黑曜石 · 16:10） | 🎵 全视口黑胶听歌沉浸舞台（零 blur 氛围光） |
 | :---: | :---: |
 | ![主屏极简大时钟](./docs/screenshots/main-clock.png) | ![听歌沉浸大封面](./docs/screenshots/immersive-music.png) |
 
-| 二级通知抽屉（流光高亮卡 + 验证码一键复制） | ⚙️ 可视化设置中心（主题 / 缩放 / 快捷宏 / 扫码） |
+| 🕰 3D 机械翻页时钟（Split-Flap） | ⌚ Braun / StandBy 极简指针双栏表盘 |
+| :---: | :---: |
+| ![3D 机械翻页时钟](./docs/screenshots/face-flip.png) | ![极简指针双栏表盘](./docs/screenshots/face-analog.png) |
+
+| 二级通知抽屉（流光高亮卡 + 验证码一键复制） | ⚙️ 可视化设置中心（表盘 / 主题 / 快捷宏 / 扫码） |
 | :---: | :---: |
 | ![统一通知抽屉](./docs/screenshots/notifications-drawer.png) | ![设置中心](./docs/screenshots/settings-center.png) |
 
 <details>
-<summary>🎨 <b>点击查看更多主题（OLED 纯黑 / 暖琥珀）与手机竖屏等比例效果</b></summary>
+<summary>🎨 <b>点击查看更多主题（OLED 纯黑 / 暖琥珀翻页）与手机竖屏等比例效果</b></summary>
 <br/>
 
-| 🖤 OLED 纯黑主题（真 `#000` 省电防烧屏） | 🌅 暖琥珀主题（书房桌搭风） |
+| 🖤 OLED 纯黑主题（真 `#000` 省电防烧屏） | 🌅 暖琥珀主题（3D 机械翻页桌搭风） |
 | :---: | :---: |
 | ![OLED 纯黑主题](./docs/screenshots/theme-oled.png) | ![暖琥珀主题](./docs/screenshots/theme-amber.png) |
 
@@ -63,8 +67,8 @@
 
 - **📐 全画面等比例缩放（任意分辨率与纵横比）**
   - 全量基于根字号 `rem` 等比例缩放（横屏 `960×600` / 竖屏 `430×760` 基准），无论是 7 寸旧平板、8 寸 16:10、4:3 iPad、1080p/4K 显示器还是竖屏手机，无黑边等比铺满且矢量清晰；设置内支持按观看距离微调倍率（`85%–122%`）。
-- **🎨 5 套零功耗主题色板 + 时钟细节偏好**
-  - 内置 **深海蓝 / OLED 纯黑 / 暖琥珀 / 极光绿 / 赛博紫**（纯 CSS 变量零能耗切换，支持 `?theme=oled` 直达）；支持 **12/24 小时制**、**隐藏秒数极低刷**、**原生零依赖农历**。
+- **🎨 无边界 Apple StandBy 硬件美学 + 3 套时钟表盘 + 5 套零功耗色板**
+  - 拆掉顶栏与中央时钟的厚重旧框，内置 **极简大字（粗细反差排版）/ 3D 机械翻页时钟 / 极简模拟指针双栏** 三套表盘（轻点主时钟或按 `C` 键一键切换，支持 `?face=flip` / `?face=analog` 直达），搭配 **深海蓝 / OLED 纯黑 / 暖琥珀 / 极光绿 / 赛博紫** 5 套零功耗纯变量色板；支持 **12/24 小时制**、**隐藏秒数极低刷**、**原生零依赖农历**。
 - **⚡ 自定义快捷宏（轻量版免费 Stream Deck）+ 📊 自定义 JSON 数据小组件**
   - 在设置中自由配置最多 6 个控台按钮（Home Assistant 智能灯 Webhook、截图/声音设置/计算器/任务管理器、安全启动主机软件/网页与平板链接），以及最多 4 个 **实时 JSON 数据小组件**（服务端防跨域缓存拉取任意 HTTP JSON 接口并按点路径提取指标，如 GitHub Stars、NAS 状态、传感器数值）。
 - **🎵 `<5ms` 常驻守护管道 + SSE 实时总线 + 跨平台兼容**

@@ -10,6 +10,7 @@ const DEFAULT_UI_CONFIG = {
   title: '桌面整合中心',
   lang: 'auto',
   theme: 'ocean',
+  clockFace: 'minimal',
   clock24h: true,
   showSeconds: true,
   showLunar: 'auto',
@@ -110,6 +111,7 @@ function normalizeUiConfig(raw, defaultTitle = DEFAULT_UI_CONFIG.title) {
   const svc = u.services && typeof u.services === 'object' ? u.services : {};
   const lang = ['auto', 'zh', 'en'].includes(u.lang) ? u.lang : 'auto';
   const theme = ['ocean', 'oled', 'amber', 'aurora', 'cyber'].includes(u.theme) ? u.theme : 'ocean';
+  const clockFace = ['minimal', 'flip', 'analog'].includes(u.clockFace) ? u.clockFace : 'minimal';
   const pDrive = (typeof u.primaryDrive === 'string' && /^[A-Z]:$/i.test(u.primaryDrive.trim()))
     ? u.primaryDrive.trim().toUpperCase()
     : 'auto';
@@ -118,6 +120,7 @@ function normalizeUiConfig(raw, defaultTitle = DEFAULT_UI_CONFIG.title) {
     title: String(u.title || defaultTitle).trim().slice(0, 32) || defaultTitle,
     lang,
     theme,
+    clockFace,
     clock24h: u.clock24h !== false,
     showSeconds: u.showSeconds !== false,
     showLunar: normalizeLunarMode(u.showLunar),
