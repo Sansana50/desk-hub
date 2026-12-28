@@ -1,6 +1,6 @@
 {
   "name": "desk-hub",
-  "version": "4.0.0",
+  "version": "4.0.1",
   "description": "Zero-dependency cross-platform Desk Hub dashboard, wireless PC compute dock & unified notification center with <5ms persistent host agent, SSE push, JSON widgets, Stream Deck macros, and QR connect.",
   "main": "server.js",
   "scripts": {

@@ -1,5 +1,5 @@
 // =========================================================================
-// 桌面整合中心 · Desk Hub v4.0.0 — 零依赖跨平台桌面副屏中控台与无线算力坞底座
+// 桌面整合中心 · Desk Hub v4.0.1 — 零依赖跨平台桌面副屏中控台与无线算力坞底座
 // 模块分层：
 //   - src/security.js      : 私网/Tailscale IP 白名单、常量时间 Token 校验、SSRF 防护、原子 JSON 写入
 //   - src/config-schema.js : UI 配置、快捷宏与自定义 JSON 数据小组件规范化
@@ -57,7 +57,7 @@ if (process.platform === 'win32') {
   }
 }
 
-const APP_VERSION = '4.0.0';
+const APP_VERSION = '4.0.1';
 const PORT = parseInt(process.env.DESK_HUB_PORT || '8899', 10);
 const PUBLIC_DIR = path.resolve(__dirname, 'public');
 const PUBLIC_PREFIX = PUBLIC_DIR + path.sep;

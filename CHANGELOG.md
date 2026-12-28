@@ -2,6 +2,15 @@
 
 All notable changes to **Desk Hub** are documented in this file.
 
+## [4.0.1] - 2026-12-28
+
+### Fixed
+- **Fixed Windows SMTC Now-Playing Media & Album Cover Not Showing (`host-agent.ps1`)**:
+  - In Windows PowerShell 5.1 (.NET Framework 4.x), `[Console]::In` is wrapped in `SyncTextReader`, whose `ReadLineAsync()` blocks synchronously on the caller thread until `stdin` receives a line — starving the SMTC media polling loop and parent-PID watchdog completely (`media.status` remained stuck on `"Closed"`).
+  - Replaced `ReadLineAsync()` with a dedicated zero-CPU background `stdin` reader thread (`ConcurrentQueue<string>` + `AutoResetEvent` inside `DeskHubNative`) that wakes the STA loop in `<1ms` on RPC commands while letting 1.5s SMTC media & album cover polling run reliably without blocking.
+  - Wrapped `$mgr.GetSessions()` in `@(...)` to prevent PowerShell 5.1 WinRT `IReadOnlyList` `.Count` unrolling, added 3-attempt delayed album cover retries for players that publish metadata slightly ahead of thumbnails, and added automatic 10s SMTC manager reconnection after sleep/hibernate.
+  - Upgraded `test/otp-widgets-and-http.test.js` with a static `ReadLineAsync` ban and a live Windows test asserting `__MEDIA__` updates fire spontaneously within 4 seconds while stdin is idle.
+
 ## [4.0.0] - 2026-12-28
 
 ### Major Visual Overhaul — Borderless Apple StandBy Hardware Edition

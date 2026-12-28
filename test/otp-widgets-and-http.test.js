@@ -143,9 +143,20 @@ test('Desk Hub HTTP Server 集成测试：健康检查、Token 鉴权、SSE 总�
   }
 });
 
-test('Windows 常驻守护进程 host-agent.ps1 JSON-RPC 管道通信实测', { skip: process.platform !== 'win32' }, async () => {
+test('host-agent.ps1 回归守卫：禁止 .NET 4.x 同步阻塞的 [Console]::In.ReadLineAsync()', () => {
+  const ps1 = fs.readFileSync(path.resolve(__dirname, '..', 'host-agent.ps1'), 'utf8');
+  assert.equal(/Console\]::In\.ReadLineAsync\s*\(/i.test(ps1), false, 'Windows PowerShell 5.1 中 [Console]::In.ReadLineAsync 会同步阻塞主线程导致 SMTC 媒体采样饿死');
+  assert.match(ps1, /StartStdinReader\s*\(\)/, '应使用独立后台 stdin 读取线程唤醒主循环');
+});
+
+test('Windows 常驻守护进程 host-agent.ps1 JSON-RPC 管道与自发 SMTC 媒体推送实测', { skip: process.platform !== 'win32' }, async () => {
   const agentScript = path.resolve(__dirname, '..', 'host-agent.ps1');
-  const hp = createHostPlatform({ agentScriptPath: agentScript, coverFilePath: '' });
+  const mediaEvents = [];
+  const hp = createHostPlatform({
+    agentScriptPath: agentScript,
+    coverFilePath: '',
+    onMediaUpdate: (m) => mediaEvents.push(m)
+  });
   hp.startAgent();
   try {
     const deadline = Date.now() + 6000;
@@ -153,6 +164,16 @@ test('Windows 常驻守护进程 host-agent.ps1 JSON-RPC 管道通信实测', { 
       await new Promise(r => setTimeout(r, 80));
     }
     assert.equal(hp.isAgentReady(), true, 'host-agent.ps1 应在启动后正常输出 __READY__');
+
+    // 1) 不发送任何 stdin RPC 时，也必须在 4 秒内自发推送至少一条 __MEDIA__ 状态
+    const mediaDeadline = Date.now() + 4000;
+    while (mediaEvents.length === 0 && Date.now() < mediaDeadline) {
+      await new Promise(r => setTimeout(r, 100));
+    }
+    assert.ok(mediaEvents.length >= 1, 'host-agent.ps1 在 stdin 空闲时应自发推送 __MEDIA__ 事件');
+    assert.equal(typeof mediaEvents[0].active, 'boolean');
+
+    // 2) 常驻管道 RPC 查询依旧瞬时响应
     const t0 = Date.now();
     const svc = await hp.sampleServices();
     const elapsed = Date.now() - t0;

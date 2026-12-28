@@ -7,10 +7,16 @@ $ErrorActionPreference = 'SilentlyContinue'
 [Console]::InputEncoding = [System.Text.Encoding]::UTF8
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
-# 一次性预编译原生 Win32 键盘控制与显示器电源指令（常驻内存，调用延迟 <3ms，告别每次按键冷启动 PowerShell）
+# 一次性预编译原生 Win32 键盘控制、显示器电源指令与独立后台 stdin 队列（常驻内存，调用延迟 <3ms）
+# 注意：Windows PowerShell 5.1 (.NET 4.x) 的 [Console]::In 是 SyncTextReader，ReadLineAsync() 会同步阻塞主线程导致媒体采样饿死；
+# 因此改用独立后台线程读取原始 stdin 流并经 AutoResetEvent 瞬时唤醒主 STA 循环，兼顾 <1ms RPC 响应与稳定 1.5s SMTC 采样。
 Add-Type -TypeDefinition @'
 using System;
+using System.Collections.Concurrent;
+using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
 
 public static class DeskHubNative {
     [DllImport("user32.dll")]
@@ -18,6 +24,47 @@ public static class DeskHubNative {
 
     [DllImport("user32.dll")]
     private static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+
+    private static readonly ConcurrentQueue<string> _stdinQueue = new ConcurrentQueue<string>();
+    private static readonly AutoResetEvent _stdinSignal = new AutoResetEvent(false);
+    private static volatile bool _stdinEof = false;
+    private static int _stdinStarted = 0;
+
+    public static void StartStdinReader() {
+        if (Interlocked.Exchange(ref _stdinStarted, 1) != 0) return;
+        var t = new Thread(() => {
+            try {
+                using (var sr = new StreamReader(Console.OpenStandardInput(), Encoding.UTF8, false, 4096, true)) {
+                    string line;
+                    while ((line = sr.ReadLine()) != null) {
+                        _stdinQueue.Enqueue(line);
+                        _stdinSignal.Set();
+                    }
+                }
+            } catch {
+            } finally {
+                _stdinEof = true;
+                _stdinSignal.Set();
+            }
+        });
+        t.IsBackground = true;
+        t.Name = "DeskHubStdinReader";
+        t.Start();
+    }
+
+    public static string TryDequeueLine() {
+        string line;
+        return _stdinQueue.TryDequeue(out line) ? line : null;
+    }
+
+    public static bool IsStdinEof() {
+        return _stdinEof;
+    }
+
+    public static bool WaitStdin(int timeoutMs) {
+        if (!_stdinQueue.IsEmpty || _stdinEof) return true;
+        return _stdinSignal.WaitOne(timeoutMs);
+    }
 
     public static void TapKey(byte vk, int times) {
         for (int i = 0; i < times; i++) {
@@ -200,28 +247,26 @@ function Handle-RpcCommand([string]$rawLine) {
 
 $lastTrackKey = ''
 $hasCover = $false
+$coverRetries = 0
 $coverMime = 'image/png'
 $coverVer = 0
 $lastPayloadJson = ''
 $mediaTick = 0
 $lastMediaSampleMs = 0
 $lastParentCheckMs = 0
+$lastMgrRetryMs = 0
 
+[DeskHubNative]::StartStdinReader()
 Write-ProtoLine '__READY__:' @{ pid = $PID; smtc = ($null -ne $mgr) }
-
-$readTask = [Console]::In.ReadLineAsync()
 
 while ($true) {
   # 1) 优先排空所有已到达的 stdin RPC 指令，保证按键/剪贴板 <5ms 瞬时响应
-  $eof = $false
-  while ($null -ne $readTask -and $readTask.IsCompleted) {
-    $lineIn = $null
-    try { $lineIn = $readTask.Result } catch { $eof = $true; break }
-    if ($null -eq $lineIn) { $eof = $true; break }
+  while ($true) {
+    $lineIn = [DeskHubNative]::TryDequeueLine()
+    if ($null -eq $lineIn) { break }
     Handle-RpcCommand $lineIn
-    $readTask = [Console]::In.ReadLineAsync()
   }
-  if ($eof) { break }
+  if ([DeskHubNative]::IsStdinEof()) { break }
 
   $nowMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
 
@@ -231,15 +276,24 @@ while ($true) {
     if (-not (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue)) { break }
   }
 
+  # 2.5) 若开机自启或休眠唤醒导致 SMTC 句柄未就绪/断开，每 10 秒自动重连一次
+  if ($null -eq $mgr -and $null -ne $asTaskOp1 -and ($nowMs - $lastMgrRetryMs) -ge 10000) {
+    $lastMgrRetryMs = $nowMs
+    try {
+      $mgr = AwaitOp ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager])
+    } catch { $mgr = $null }
+  }
+
   # 3) 每 1.5 秒执行一次 SMTC 媒体状态与专辑封面采样
   if ($null -ne $mgr -and ($nowMs - $lastMediaSampleMs) -ge 1500) {
     $lastMediaSampleMs = $nowMs
     $outObj = $null
     try {
-      $sessions = $mgr.GetSessions()
+      $sessions = @($mgr.GetSessions())
       $chosen = $null
-      if ($sessions -and $sessions.Count -gt 0) {
+      if ($sessions.Count -gt 0) {
         foreach ($s in $sessions) {
+          if ($null -eq $s) { continue }
           try {
             $pb0 = $s.GetPlaybackInfo()
             if ($pb0 -and $pb0.PlaybackStatus.ToString() -eq 'Playing') {
@@ -282,27 +336,34 @@ while ($true) {
           if ($trackKey -ne $lastTrackKey) {
             $lastTrackKey = $trackKey
             $hasCover = $false
-            if ($props -and $props.Thumbnail -and $CoverPath -and $asStreamMethod) {
-              try {
-                $st = AwaitOp ($props.Thumbnail.OpenReadAsync()) ([Windows.Storage.Streams.IRandomAccessStreamWithContentType])
-                if ($st) {
-                  $netStream = $asStreamMethod.Invoke($null, @($st))
-                  $ms = New-Object System.IO.MemoryStream
-                  $netStream.CopyTo($ms)
-                  $bytes = $ms.ToArray()
-                  $ms.Dispose()
-                  $netStream.Dispose()
-                  if ($bytes -and $bytes.Length -gt 64) {
-                    $tmpFile = "$CoverPath.tmp"
-                    [System.IO.File]::WriteAllBytes($tmpFile, $bytes)
+            $coverRetries = 0
+          }
+          if (-not $hasCover -and $coverRetries -lt 3 -and $props -and $props.Thumbnail -and $CoverPath -and $asStreamMethod) {
+            $coverRetries++
+            try {
+              $st = AwaitOp ($props.Thumbnail.OpenReadAsync()) ([Windows.Storage.Streams.IRandomAccessStreamWithContentType])
+              if ($st) {
+                $netStream = $asStreamMethod.Invoke($null, @($st))
+                $ms = New-Object System.IO.MemoryStream
+                $netStream.CopyTo($ms)
+                $bytes = $ms.ToArray()
+                $ms.Dispose()
+                $netStream.Dispose()
+                if ($bytes -and $bytes.Length -gt 64) {
+                  $tmpFile = "$CoverPath.tmp"
+                  [System.IO.File]::WriteAllBytes($tmpFile, $bytes)
+                  try {
                     Move-Item -LiteralPath $tmpFile -Destination $CoverPath -Force
-                    $coverMime = DetectMime $bytes
-                    $hasCover = $true
-                    $coverVer = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+                  } catch {
+                    [System.IO.File]::WriteAllBytes($CoverPath, $bytes)
+                    Remove-Item -LiteralPath $tmpFile -Force -ErrorAction SilentlyContinue
                   }
+                  $coverMime = DetectMime $bytes
+                  $hasCover = $true
+                  $coverVer = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
                 }
-              } catch {}
-            }
+              }
+            } catch {}
           }
 
           $outObj = [ordered]@{
@@ -322,11 +383,14 @@ while ($true) {
           }
         }
       }
-    } catch {}
+    } catch {
+      $mgr = $null
+    }
 
     if (-not $outObj) {
       $lastTrackKey = ''
       $hasCover = $false
+      $coverRetries = 0
       $outObj = [ordered]@{
         active    = $false
         playing   = $false
@@ -357,10 +421,6 @@ while ($true) {
     }
   }
 
-  # 4) 阻塞等待下一条 stdin 指令（最长等待 150ms 后自动醒来检查媒体 tick，0 空转 CPU）
-  if ($null -ne $readTask -and -not $readTask.IsCompleted) {
-    try { $null = $readTask.Wait(150) } catch {}
-  } else {
-    Start-Sleep -Milliseconds 120
-  }
+  # 4) 零空转等待下一条 stdin 指令（最长 150ms 后自动醒来检查媒体 tick，收到指令 <1ms 瞬时唤醒）
+  $null = [DeskHubNative]::WaitStdin(150)
 }
