@@ -5,7 +5,7 @@
 **Zero-dependency cross-platform desk dashboard, wireless compute dock, mini Stream Deck & unified notification center**  
 Built for old tablets, OLED phones & secondary displays — Proportional Scaling · Benchmarked Low-Heat · `<5ms` Persistent Agent · QR Connect
 
-[![Version](https://img.shields.io/badge/version-3.8.0-38bdf8?style=flat-square)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-3.9.0-38bdf8?style=flat-square)](./CHANGELOG.md)
 [![Desk Hub CI](https://github.com/Sansana50/desk-hub/actions/workflows/ci.yml/badge.svg)](https://github.com/Sansana50/desk-hub/actions/workflows/ci.yml)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-34d399?style=flat-square)](#project-structure)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D18.0.0-818cf8?style=flat-square)](#quick-start)
@@ -47,7 +47,7 @@ Built for old tablets, OLED phones & secondary displays — Proportional Scaling
 
 ## 📊 Real-Device Low-Heat Benchmark (Snapdragon 660 · Xiaomi Mi Pad 4)
 
-Unlike heavy web dashboards using full-screen `backdrop-filter` and continuous 60fps canvas animations that overheat old tablets, Desk Hub was empirically profiled and optimized on a 2018 Snapdragon 660 / Adreno 512 tablet:
+Unlike heavy web dashboards using full-screen `backdrop-filter` and continuous 60fps canvas animations that overheat old tablets, Desk Hub was empirically profiled on a 2018 Snapdragon 660 / Adreno 512 tablet with **zero `backdrop-filter` and zero CSS `filter: blur()`** (album ambient washes are baked once per track change on a `24×24` offscreen `<canvas>`, and all progress bars run purely on the GPU compositor via `transform: scaleX()`):
 
 | Mode (Mi Pad 4 · 1920×1200 Always-On) | WebView + Compositor CPU | Actual FPS | Battery Temp | Notes |
 |---|---:|---:|---:|---|

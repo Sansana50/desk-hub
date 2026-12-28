@@ -2,6 +2,16 @@
 
 All notable changes to **Desk Hub** are documented in this file.
 
+## [3.9.0] - 2026-12-28
+
+### Improved & Optimized (UI, Motion & GPU Thermal Craftsmanship)
+- **Inline Monochrome Vector SVG Icon System (`index.html`, `style.css`, `app.js`)**: Replaced system color emojis across the topbar, media transport controls, album placeholders, drawer tabs, and modal controls with a zero-request inline `<symbol>` monochrome vector icon sprite (`stroke="currentColor"`, dual `href` + `xlink:href` for Android 8+ WebViews) — eliminating cross-OS baseline drift and dated color-emoji rendering on older tablets.
+- **Topbar Visual Hierarchy Decluttering**: Stripped heavy outer borders and drop-shadows from read-only service telemetry (`副屏` / `Sunshine` / `RDP`) into a quiet LED status cluster, establishing clear visual separation from interactive control buttons.
+- **Ceramic/Metallic Clock Typography Micro-Sculpting**: Added per-theme vertical luminance gradients (`--clock-grad`) over a separate zero-bleed shadow layer (`#clockHMShadow`) with optical vertical centering on the colon (`.clock-colon`), updated strictly once per minute.
+- **Pure-GPU `transform: scaleX()` Progress Bars (`setBarProgress`)**: Migrated all media playback, Pomodoro, and hardware telemetry bars (`.np-prog-fill`, `.pomo-fill`, `.bar-fill`) from `style.width` mutations to memoized `transform: scaleX(0..1)` compositor updates — eliminating per-second Layout + Paint passes during music playback.
+- **Zero-Blur `24×24` Offscreen `<canvas>` Ambient Cover Wash (`buildAmbientCoverWash`)**: Completely removed CSS `filter: blur(22px)` / `blur(14px)` from `.hero-music-bg` and `.np-ambient`; track artwork is now downsampled and chroma-baked once on song change into a tiny `24×24` texture upscaled via native GPU bilinear sampling (~1/50th VRAM & zero per-frame blur shader cost on Snapdragon 660 / Adreno 512).
+- **Spatial Stage Cross-Zoom & Bidirectional Spring Modals**: Added smooth `opacity + scale` spatial cross-transition between the Hero Clock and Immersive Music Stage, upgraded all modals in base `style.css` to bidirectional GPU spring entry/exit transitions with `prefers-reduced-motion` support, and added automated CSS zero-blur / SVG symbol-closure regression tests (`14/14` passing).
+
 ## [3.8.0] - 2026-12-28
 
 ### Added

@@ -162,3 +162,33 @@ test('Windows 常驻守护进程 host-agent.ps1 JSON-RPC 管道通信实测', { 
     hp.stopAgent();
   }
 });
+
+test('前端 UI 性能红线与矢量图标完整性校验：零 CSS blur、纯 GPU scaleX 进度条与 SVG symbol 闭合', () => {
+  const rootDir = path.resolve(__dirname, '..');
+  const html = fs.readFileSync(path.join(rootDir, 'public', 'index.html'), 'utf8');
+  const css = fs.readFileSync(path.join(rootDir, 'public', 'style.css'), 'utf8');
+  const appJs = fs.readFileSync(path.join(rootDir, 'public', 'app.js'), 'utf8');
+
+  // 1. 严禁出现高耗电 backdrop-filter 或 CSS filter: blur(...)
+  assert.equal(/backdrop-filter\s*:/i.test(css), false, 'style.css 不得使用 backdrop-filter');
+  assert.equal(/filter\s*:\s*[^;]*blur\s*\(/i.test(css), false, 'style.css 不得使用 CSS filter: blur()');
+
+  // 2. HTML 唯一 ID 校验 + 所有 <use href="#ico-..."> 必须在内联 <symbol> 中有定义
+  const seenIds = new Set();
+  const dupIds = [];
+  for (const m of html.matchAll(/\bid="([^"]+)"/g)) {
+    if (seenIds.has(m[1])) dupIds.push(m[1]);
+    seenIds.add(m[1]);
+  }
+  assert.deepEqual(dupIds, [], `index.html 存在重复 ID: ${dupIds.join(', ')}`);
+
+  for (const m of html.matchAll(/<use\s+[^>]*href="#(ico-[^"]+)"/g)) {
+    assert.equal(seenIds.has(m[1]), true, `index.html 引用了未定义的 SVG symbol: #${m[1]}`);
+  }
+  for (const m of appJs.matchAll(/uiIcon\(['"]([a-z0-9-]+)['"]/g)) {
+    assert.equal(seenIds.has('ico-' + m[1]), true, `app.js uiIcon 引用了未定义的 SVG symbol: #ico-${m[1]}`);
+  }
+
+  // 3. 进度条全面迁移至纯 GPU transform: scaleX，不再通过 .style.width 触发每秒 Layout
+  assert.equal(/\.style\.width\s*=/.test(appJs), false, 'app.js 进度条应使用 setBarProgress (scaleX) 而非 .style.width');
+});

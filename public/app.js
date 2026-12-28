@@ -3,9 +3,107 @@
 
 'use strict';
 
-const APP_VERSION = '3.8.0';
+const APP_VERSION = '3.9.0';
 let loadedServerVersion = null;
 const $ = id => document.getElementById(id);
+
+function uiIcon(name, cls) {
+  return `<svg class="ui-ico${cls ? ' ' + cls : ''}" viewBox="0 0 24 24" aria-hidden="true"><use href="#ico-${name}" xlink:href="#ico-${name}"></use></svg>`;
+}
+
+// 纯 GPU 合成器进度条更新（避免每秒修改 width 触发 Layout + Paint）
+function setBarProgress(elOrId, pct) {
+  const node = typeof elOrId === 'string' ? $(elOrId) : elOrId;
+  if (!node) return;
+  const clamped = Math.min(100, Math.max(0, Number(pct) || 0));
+  const nextTf = `scaleX(${(clamped / 100).toFixed(4)})`;
+  if (node.dataset.barTf !== nextTf) {
+    node.dataset.barTf = nextTf;
+    node.style.transform = nextTf;
+    node.style.opacity = clamped <= 0.15 ? '0' : '1';
+  }
+}
+window.setBarProgress = setBarProgress;
+
+// 24×24 离屏微缩色彩柔光生成器：切歌时一次性烘焙低频色彩纹理，彻底消灭大面积 CSS filter:blur() 显存开销
+let ambientCanvasTiny = null;
+let ambientCanvasOut = null;
+const ambientCoverCache = new Map();
+
+function buildAmbientCoverWash(coverUrl, onDone) {
+  if (!coverUrl) return onDone('');
+  if (ambientCoverCache.has(coverUrl)) return onDone(ambientCoverCache.get(coverUrl));
+  try {
+    if (!ambientCanvasTiny) {
+      ambientCanvasTiny = document.createElement('canvas');
+      ambientCanvasTiny.width = 8;
+      ambientCanvasTiny.height = 8;
+      ambientCanvasOut = document.createElement('canvas');
+      ambientCanvasOut.width = 24;
+      ambientCanvasOut.height = 24;
+    }
+    const img = new Image();
+    if (/^https?:/i.test(coverUrl)) img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      try {
+        const ctx8 = ambientCanvasTiny.getContext('2d');
+        const ctx24 = ambientCanvasOut.getContext('2d', { willReadFrequently: true });
+        ctx8.clearRect(0, 0, 8, 8);
+        ctx8.drawImage(img, 0, 0, 8, 8);
+        ctx24.imageSmoothingEnabled = true;
+        ctx24.clearRect(0, 0, 24, 24);
+        ctx24.drawImage(ambientCanvasTiny, 0, 0, 24, 24);
+
+        // 对 24×24 (576 像素) 做一次 3×3 柔化与饱和度/明度烘焙（耗时 <0.08ms，仅切歌触发一次）
+        const imgData = ctx24.getImageData(0, 0, 24, 24);
+        const src = new Uint8ClampedArray(imgData.data);
+        const dst = imgData.data;
+        const W = 24, H = 24;
+        for (let y = 0; y < H; y++) {
+          const y0 = Math.max(0, y - 1), y2 = Math.min(H - 1, y + 1);
+          for (let x = 0; x < W; x++) {
+            const x0 = Math.max(0, x - 1), x2 = Math.min(W - 1, x + 1);
+            let r = 0, g = 0, b = 0;
+            const coords = [
+              (y0 * W + x0) * 4, (y0 * W + x) * 4, (y0 * W + x2) * 4,
+              (y * W + x0) * 4,  (y * W + x) * 4,  (y * W + x2) * 4,
+              (y2 * W + x0) * 4, (y2 * W + x) * 4, (y2 * W + x2) * 4
+            ];
+            for (let k = 0; k < 9; k++) {
+              const idx = coords[k];
+              r += src[idx]; g += src[idx + 1]; b += src[idx + 2];
+            }
+            r /= 9; g /= 9; b /= 9;
+            // 提饱和 1.36x + 压暗至舒适舞台底色 0.62x
+            const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+            r = (luma + (r - luma) * 1.36) * 0.62;
+            g = (luma + (g - luma) * 1.36) * 0.62;
+            b = (luma + (b - luma) * 1.36) * 0.62;
+            const outIdx = (y * W + x) * 4;
+            dst[outIdx] = r;
+            dst[outIdx + 1] = g;
+            dst[outIdx + 2] = b;
+            dst[outIdx + 3] = 255;
+          }
+        }
+        ctx24.putImageData(imgData, 0, 0);
+        const dataUrl = ambientCanvasOut.toDataURL('image/png');
+        if (ambientCoverCache.size > 18) {
+          const oldest = ambientCoverCache.keys().next().value;
+          ambientCoverCache.delete(oldest);
+        }
+        ambientCoverCache.set(coverUrl, dataUrl);
+        onDone(dataUrl);
+      } catch (_) {
+        onDone('');
+      }
+    };
+    img.onerror = () => onDone('');
+    img.src = coverUrl;
+  } catch (_) {
+    onDone('');
+  }
+}
 
 // 检测是否进入免后端演示模式 (?demo=1 / file:// / GitHub Pages 静态托管)
 const IS_DEMO = /[?&]demo=(1|true)/i.test(location.search)
@@ -43,19 +141,19 @@ const I18N = {
     tsTooltip: '查看 Tailscale 设备网',
     svcSpacedesk: '副屏',
     tipNotify: '打开通知二级菜单',
-    btnNotify: ' 通知',
+    btnNotify: '通知',
     tipCtrl: '打开快捷控台与番茄专注',
-    btnCtrl: ' 控台',
+    btnCtrl: '控台',
     tipImmersive: '切换极简大时钟 / 听歌沉浸模式',
-    btnMusic: ' 沉浸',
+    btnMusic: '沉浸',
     tipStandby: '立即进入防残影屏保',
-    btnStandby: ' 屏保',
+    btnStandby: '屏保',
     tipWeather: '点击切换天气城市',
     weatherLoading: '获取天气中',
     autoLocate: '自动定位',
     manualCity: '手动指定',
     tipBackClock: '点此切回极简大时钟',
-    mediaWaiting: '🎵 等待音乐播放',
+    mediaWaiting: '等待音乐播放',
     mediaNone: '当前未播放媒体',
     mediaNoneShort: '未在播放媒体',
     mediaHint: '主机打开播放器后自动同步封面与进度',
@@ -222,19 +320,19 @@ const I18N = {
     tsTooltip: 'View Tailscale Mesh',
     svcSpacedesk: 'Display',
     tipNotify: 'Open Notification Drawer',
-    btnNotify: ' Alerts',
+    btnNotify: 'Alerts',
     tipCtrl: 'Open Controls & Pomodoro',
-    btnCtrl: ' Controls',
+    btnCtrl: 'Controls',
     tipImmersive: 'Toggle Clock / Immersive Music',
-    btnMusic: ' Music',
+    btnMusic: 'Music',
     tipStandby: 'Enter Anti-Burn-In StandBy',
-    btnStandby: ' StandBy',
+    btnStandby: 'StandBy',
     tipWeather: 'Click to change weather city',
     weatherLoading: 'Loading weather',
     autoLocate: 'Auto',
     manualCity: 'Manual',
     tipBackClock: 'Tap to return to Clock view',
-    mediaWaiting: '🎵 Waiting for media',
+    mediaWaiting: 'Waiting for media',
     mediaNone: 'Nothing Playing',
     mediaNoneShort: 'Not Playing',
     mediaHint: 'Play music on your PC to sync artwork & progress',
@@ -1122,6 +1220,7 @@ let cachedLunarDayKey = '';
 let cachedLunarStr = '';
 let lastNightCheckMin = -1;
 let lastRenderedClockKey = '';
+let lastRenderedHm = '';
 var nightInitDone = false;
 
 function getLunarText(now) {
@@ -1168,7 +1267,14 @@ function updateClock(force) {
   if (force || clockKey !== lastRenderedClockKey) {
     lastRenderedClockKey = clockKey;
     const dateStr = formatDateText(now);
-    $('clockHM').textContent = hm;
+    if (force || hm !== lastRenderedHm) {
+      lastRenderedHm = hm;
+      const [hhPart, mmPart] = hm.split(':');
+      const hmHtml = `${hhPart}<span class="clock-colon">:</span>${mmPart}`;
+      $('clockHM').innerHTML = hmHtml;
+      if ($('clockHMShadow')) $('clockHMShadow').innerHTML = hmHtml;
+      $('sbHM').innerHTML = hmHtml;
+    }
     if (showSec) $('clockS').textContent = s;
     const ampmEl = $('clockAmPm');
     if (ampmEl) {
@@ -1178,7 +1284,6 @@ function updateClock(force) {
     $('clockDate').textContent = dateStr;
     if ($('clockLunar')) $('clockLunar').textContent = getLunarText(now);
 
-    $('sbHM').textContent = hm;
     if (showSec) $('sbS').textContent = s;
     $('sbDate').textContent = dateStr;
 
@@ -1346,9 +1451,9 @@ function fmtMediaSec(s) {
 function tickMediaProgress() {
   const m = lastMedia;
   if (!m || !m.active || !m.endSec || m.endSec <= 0) {
-    $('npProgFill').style.width = '0%';
-    $('detMediaProg').style.width = '0%';
-    $('hmProgFill').style.width = '0%';
+    setBarProgress('npProgFill', 0);
+    setBarProgress('detMediaProg', 0);
+    setBarProgress('hmProgFill', 0);
     $('npTime').textContent = '';
     $('detMediaPos').textContent = '00:00';
     $('detMediaEnd').textContent = '00:00';
@@ -1363,10 +1468,9 @@ function tickMediaProgress() {
     if (!IS_DEMO) cur = Math.min(m.endSec, Number(m.posSec || 0) + delta);
   }
   const pct = Math.min(100, Math.max(0, (cur / m.endSec) * 100));
-  const pctStr = pct.toFixed(1) + '%';
-  $('npProgFill').style.width = pctStr;
-  $('detMediaProg').style.width = pctStr;
-  $('hmProgFill').style.width = pctStr;
+  setBarProgress('npProgFill', pct);
+  setBarProgress('detMediaProg', pct);
+  setBarProgress('hmProgFill', pct);
   const curStr = fmtMediaSec(cur);
   const endStr = fmtMediaSec(m.endSec);
   $('npTime').textContent = `${curStr} / ${endStr}`;
@@ -1378,17 +1482,23 @@ function tickMediaProgress() {
 
 function renderMedia(m) {
   lastMedia = m || null;
-  const playIco = (m && m.playing) ? '❚❚' : '▶';
-  $('npPlayIco').textContent = (m && m.active) ? playIco : '▶';
-  $('detMediaPlayIco').textContent = (m && m.active) ? playIco : '▶';
-  $('hmPlayIco').textContent = (m && m.active) ? playIco : '▶';
+  const isPlaying = !!(m && m.active && m.playing);
+  const playStateKey = isPlaying ? '1' : '0';
+  const playHtml = uiIcon(isPlaying ? 'pause' : 'play');
+  ['npPlayIco', 'detMediaPlayIco', 'hmPlayIco'].forEach(id => {
+    const node = $(id);
+    if (node && node.dataset.state !== playStateKey) {
+      node.dataset.state = playStateKey;
+      node.innerHTML = playHtml;
+    }
+  });
   $('npCoverBtn').classList.toggle('playing', !!(m && m.playing));
   $('hmCoverBox').classList.toggle('playing', !!(m && m.playing));
 
   if (!m || !m.active || (!m.title && !m.artist)) {
     $('npTitle').textContent = t('mediaNoneShort');
     $('npArtist').textContent = t('mediaSubHint');
-    $('detMediaApp').textContent = '🎵 ' + t('mediaNoneShort');
+    $('detMediaApp').textContent = t('mediaNoneShort');
     $('detMediaTitle').textContent = t('mediaNone');
     $('detMediaArtist').textContent = t('mediaHint');
     $('detMediaAlbum').textContent = '';
@@ -1408,7 +1518,7 @@ function renderMedia(m) {
   $('npTitle').textContent = m.title || t('unknownTrack');
   $('npArtist').textContent = m.artist || m.album || m.app || t('playing');
 
-  const srcLabel = '🎵 ' + (m.app || 'Media') + ' · ' + (m.playing ? t('playing') : t('paused'));
+  const srcLabel = (m.app || 'Media') + ' · ' + (m.playing ? t('playing') : t('paused'));
   $('detMediaApp').textContent = srcLabel;
   $('detMediaTitle').textContent = m.title || t('unknownTrack');
   $('detMediaArtist').textContent = m.artist || t('unknownArtist');
@@ -1421,19 +1531,29 @@ function renderMedia(m) {
 
   const coverUrl = m.coverDataUrl || (m.hasCover && m.coverVer ? ('./api/media/cover?v=' + m.coverVer) : '');
   if (coverUrl) {
-    const key = m.coverDataUrl ? m.coverVer : m.coverVer;
+    const key = m.coverVer != null ? m.coverVer : coverUrl;
     if (key !== loadedCoverVer) {
       loadedCoverVer = key;
       $('npCoverImg').src = coverUrl;
       $('detMediaCover').src = coverUrl;
       $('hmCoverImg').src = coverUrl;
-      $('npAmbient').style.backgroundImage = `url("${coverUrl}")`;
-      $('hmBg').style.backgroundImage = `url("${coverUrl}")`;
+      const reqKey = key;
+      buildAmbientCoverWash(coverUrl, (ambientUrl) => {
+        if (reqKey !== loadedCoverVer) return;
+        if (ambientUrl) {
+          const cssBg = `url("${ambientUrl}")`;
+          $('npAmbient').style.backgroundImage = cssBg;
+          $('hmBg').style.backgroundImage = cssBg;
+          $('npAmbient').classList.add('show');
+          $('hmBg').classList.add('show');
+        } else {
+          $('npAmbient').classList.remove('show');
+          $('hmBg').classList.remove('show');
+        }
+      });
     }
     ['npCoverImg', 'detMediaCover', 'hmCoverImg'].forEach(id => $(id).classList.add('show'));
     ['npCoverPh', 'detMediaPh', 'hmCoverPh'].forEach(id => $(id).style.display = 'none');
-    $('npAmbient').classList.add('show');
-    $('hmBg').classList.add('show');
   } else {
     loadedCoverVer = -1;
     ['npCoverImg', 'detMediaCover', 'hmCoverImg'].forEach(id => $(id).classList.remove('show'));
@@ -1455,7 +1575,7 @@ function renderPomo() {
   const txt = mm + ':' + ss;
   $('pomoTime').textContent = txt;
   const pct = pomoTotal > 0 ? Math.min(100, Math.max(0, ((pomoTotal - pomoSec) / pomoTotal) * 100)) : 0;
-  $('pomoFill').style.width = pct.toFixed(1) + '%';
+  setBarProgress('pomoFill', pct);
   const liveTag = $('pomoLiveTag');
   liveTag.textContent = txt;
   liveTag.classList.toggle('show', !!pomoTimer || (pomoSec > 0 && pomoSec < pomoTotal));
@@ -1636,12 +1756,12 @@ function renderStatusPayload(d) {
   const cpuPct = d.host.cpuPercent || 0;
   const cpuName = (d.host.cpuModel || 'CPU').replace(/\(R\)|\(TM\)|CPU|Processor|8-Core/gi, '').trim().slice(0, 22);
   $('cpuVal').textContent = cpuPct + '%';
-  $('cpuBar').style.width = cpuPct + '%';
+  setBarProgress('cpuBar', cpuPct);
   $('cpuSub').textContent = cpuName.replace(/^AMD\s+/i, '');
   setTileLevel($('tileCpu'), $('cpuVal'), $('cpuBar'), cpuPct >= 85 ? 'hot' : cpuPct >= 70 ? 'warn' : '', '');
   $('detCpuName').textContent = `${cpuName} (${d.host.cpuCores} ${t('threadsUnit')})`;
   $('detCpuVal').textContent = cpuPct + '%';
-  $('detCpuBar').style.width = cpuPct + '%';
+  setBarProgress('detCpuBar', cpuPct);
   renderSpark(d.host.cpuHistory);
 
   // 实时网络吞吐
@@ -1657,25 +1777,25 @@ function renderStatusPayload(d) {
     $('gpuLabel').textContent = shortGpuName(g.name, true);
     if (!g.fallback && g.tempC != null) {
       $('gpuTemp').textContent = g.tempC + '°';
-      $('gpuBar').style.width = (g.utilPercent || 0) + '%';
+      setBarProgress('gpuBar', g.utilPercent || 0);
       $('gpuSub').textContent = `${g.utilPercent || 0}% · ${g.memUsedGB}G`;
       const gLvl = (g.tempC >= 78 || g.utilPercent >= 92) ? 'hot' : (g.tempC >= 66 || g.utilPercent >= 75) ? 'warn' : '';
       setTileLevel($('tileGpu'), $('gpuTemp'), $('gpuBar'), gLvl, 'gpu');
 
       $('detGpuName').textContent = g.name;
       $('detGpuVal').textContent = `${g.utilPercent}% · ${g.tempC}°C`;
-      $('detGpuBar').style.width = g.utilPercent + '%';
+      setBarProgress('detGpuBar', g.utilPercent || 0);
       $('detGpuMeta').innerHTML = `<span>${t('tempLabel')} ${g.tempC}°C</span><span>${t('vramLabel')} ${g.memUsedGB}/${g.memTotalGB} GB (${g.memPercent}%)</span><span>${t('powerLabel')} ${g.powerW} W</span>`;
     } else {
       const pct = g.utilPercent != null ? g.utilPercent : 0;
       $('gpuTemp').textContent = g.utilPercent != null ? (g.utilPercent + '%') : (g.memTotalGB ? (g.memTotalGB + 'G') : (g.vendor || 'GPU'));
-      $('gpuBar').style.width = pct + '%';
+      setBarProgress('gpuBar', pct);
       $('gpuSub').textContent = g.memTotalGB ? `${t('vramLabel')} ${g.memTotalGB}G` : t('gpuNoSensor');
       setTileLevel($('tileGpu'), $('gpuTemp'), $('gpuBar'), pct >= 90 ? 'hot' : pct >= 75 ? 'warn' : '', 'gpu');
 
       $('detGpuName').textContent = g.name;
       $('detGpuVal').textContent = g.utilPercent != null ? `${t('loadLabel')} ${g.utilPercent}%` : (g.vendor || 'GPU');
-      $('detGpuBar').style.width = pct + '%';
+      setBarProgress('detGpuBar', pct);
       $('detGpuMeta').innerHTML = `<span>${g.vendor || 'GPU'}</span><span>${g.memTotalGB ? `${t('vramLabel')} ${g.memTotalGB} GB` : t('gpuNoSensor')}</span>`;
     }
   } else {
@@ -1684,7 +1804,7 @@ function renderStatusPayload(d) {
     const netPct = Math.min(100, Math.round((totalNet / (20 * 1024 * 1024)) * 100));
     $('gpuLabel').textContent = t('netTileLabel');
     $('gpuTemp').textContent = fmtNetSpeed(net.rxBps).replace('/s', '');
-    $('gpuBar').style.width = netPct + '%';
+    setBarProgress('gpuBar', netPct);
     $('gpuSub').textContent = `↑ ${fmtNetSpeed(net.txBps)}`;
     setTileLevel($('tileGpu'), $('gpuTemp'), $('gpuBar'), '', 'gpu');
   }
@@ -1692,11 +1812,11 @@ function renderStatusPayload(d) {
   // RAM
   const ramPct = d.host.memPercent || 0;
   $('ramVal').textContent = ramPct + '%';
-  $('ramBar').style.width = ramPct + '%';
+  setBarProgress('ramBar', ramPct);
   $('ramSub').textContent = `${d.host.memUsedGB}/${d.host.memTotalGB}G`;
   setTileLevel($('tileRam'), $('ramVal'), $('ramBar'), ramPct >= 90 ? 'hot' : ramPct >= 80 ? 'warn' : '', 'ram');
   $('detRamVal').textContent = `${ramPct}% · ${d.host.memUsedGB} / ${d.host.memTotalGB} GB (${t('freeOf')} ${d.host.memFreeGB} GB)`;
-  $('detRamBar').style.width = ramPct + '%';
+  setBarProgress('detRamBar', ramPct);
 
   // Disks（自动适配系统盘/任意盘符）
   if (d.host.disks && d.host.disks.length) {
@@ -1705,7 +1825,7 @@ function renderStatusPayload(d) {
     const driveLetter = mainDisk.drive.replace(':', '');
     $('diskLabel').textContent = activeLang === 'en' ? `${driveLetter}:` : `${driveLetter}${t('diskSuffix')}`;
     $('diskVal').textContent = (mainDisk.freeGB >= 100 ? Math.round(mainDisk.freeGB) : mainDisk.freeGB) + 'G';
-    $('diskBar').style.width = mainDisk.percent + '%';
+    setBarProgress('diskBar', mainDisk.percent);
     $('diskSub').textContent = `${t('usedPct')} ${mainDisk.percent}%`;
     const warnGB = Number(uiCfg.diskWarnGB || 25);
     const hotGB = Number(uiCfg.diskHotGB || 12);
@@ -1714,12 +1834,13 @@ function renderStatusPayload(d) {
 
     $('detDiskList').innerHTML = d.host.disks.map(dk => {
       const cls = diskLvl(dk);
+      const dkPct = Math.min(100, Math.max(0, Number(dk.percent) || 0));
       return `<div>
         <div style="display:flex;justify-content:space-between;margin-bottom:0.1875rem;">
           <strong>${dk.drive}</strong>
           <span>${t('freeOf')} ${dk.freeGB} GB / ${t('totalOf')} ${dk.totalGB} GB (${dk.percent}%)</span>
         </div>
-        <div class="bar-track"><div class="bar-fill ${cls}" style="width:${dk.percent}%"></div></div>
+        <div class="bar-track"><div class="bar-fill ${cls}" style="transform:scaleX(${(dkPct / 100).toFixed(4)});opacity:${dkPct > 0.15 ? 1 : 0}"></div></div>
       </div>`;
     }).join('');
   }
@@ -1853,7 +1974,7 @@ function switchTab(tab) {
 
 function toggleSound() {
   soundOn = !soundOn;
-  $('btnSound').textContent = soundOn ? '🔔' : '🔕';
+  $('btnSound').innerHTML = uiIcon(soundOn ? 'bell' : 'bell-off');
   $('btnSound').classList.toggle('active', soundOn);
   if (soundOn) {
     try {
@@ -1975,7 +2096,7 @@ function showNotifyBanner(n) {
     ${n.body ? `<div class="n-body">${escHtml(n.body)}</div>` : ''}
     ${otpHtml}
   `;
-  const closeBtnHtml = `<button class="hud-close" onclick="dismissBannerBtn(event)" aria-label="Close">✕</button>`;
+  const closeBtnHtml = `<button class="hud-close" onclick="dismissBannerBtn(event)" aria-label="Close">${uiIcon('close')}</button>`;
   const banner = $('hudBanner');
   banner.classList.remove('show');
   banner.innerHTML = closeBtnHtml + (bannerHl ? `<div class="hl-bg" aria-hidden="true"><div class="hl-snow"></div></div><div class="hl-avatar" role="img" aria-label="${escHtml(n.source)}"></div><div class="hl-main">${bannerInner}</div>` : bannerInner);

@@ -5,7 +5,7 @@
 **零依赖（Zero npm dependencies）的跨平台桌面副屏中控台、无线算力坞底座、轻量 Stream Deck 与统一通知中心**  
 专为闲置旧平板、OLED 旧手机与桌面副屏深度打磨 —— 等比例缩放 · 实测低温护屏 · `<5ms` 常驻管道 · 扫码即连
 
-[![Version](https://img.shields.io/badge/version-3.8.0-38bdf8?style=flat-square)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-3.9.0-38bdf8?style=flat-square)](./CHANGELOG.md)
 [![Desk Hub CI](https://github.com/Sansana50/desk-hub/actions/workflows/ci.yml/badge.svg)](https://github.com/Sansana50/desk-hub/actions/workflows/ci.yml)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-34d399?style=flat-square)](#项目结构)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D18.0.0-818cf8?style=flat-square)](#快速开始)
@@ -49,7 +49,7 @@
 
 ## 📊 真实老旧平板低温实测数据（骁龙 660 · 小米平板 4）
 
-不同于市面上堆满全屏高斯模糊和 60fps 粒子动画、导致旧平板发烫掉帧的网页时钟，Desk Hub 在 2018 年骁龙 660（Adreno 512）真机上进行了多轮实测打磨，去掉重型 `backdrop-filter` / 全屏 `blur`，并在抽屉和横幅关闭时彻底挂起隐藏动效：
+不同于市面上堆满全屏高斯模糊和 60fps 粒子动画、导致旧平板发烫掉帧的网页时钟，Desk Hub 在 2018 年骁龙 660（Adreno 512）真机上进行了多轮实测打磨：全站 **零 `backdrop-filter`、零 CSS `filter: blur()`**（专辑氛围底色由切歌时一次性烘焙的 `24×24` 离屏微缩纹理驱动），所有进度条均采用纯 GPU 合成器 `transform: scaleX()` 更新（零每秒 Layout/Paint），并在抽屉和横幅关闭时彻底挂起隐藏动效：
 
 | 运行状态（小米平板 4 · 1920×1200 常亮） | WebView + 合成器总 CPU | 实际刷新帧率 | 机身电池温度 | 说明 |
 |---|---:|---:|---:|---|
