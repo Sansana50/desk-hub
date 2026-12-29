@@ -1,5 +1,5 @@
 // =========================================================================
-// 桌面整合中心 · Desk Hub v4.0.1 — 零依赖跨平台桌面副屏中控台与无线算力坞底座
+// 桌面整合中心 · Desk Hub v4.1.0 — 零依赖跨平台桌面副屏中控台与无线算力坞底座
 // 模块分层：
 //   - src/security.js      : 私网/Tailscale IP 白名单、常量时间 Token 校验、SSRF 防护、原子 JSON 写入
 //   - src/config-schema.js : UI 配置、快捷宏与自定义 JSON 数据小组件规范化
@@ -47,6 +47,9 @@ const {
 const {
   createHostPlatform
 } = require('./src/platform');
+const {
+  createHealthBridge
+} = require('./src/health-bridge');
 
 let DatabaseSync = null;
 if (process.platform === 'win32') {
@@ -57,7 +60,7 @@ if (process.platform === 'win32') {
   }
 }
 
-const APP_VERSION = '4.0.1';
+const APP_VERSION = '4.1.0';
 const PORT = parseInt(process.env.DESK_HUB_PORT || '8899', 10);
 const PUBLIC_DIR = path.resolve(__dirname, 'public');
 const PUBLIC_PREFIX = PUBLIC_DIR + path.sep;
@@ -336,6 +339,13 @@ const state = {
     dir: MEMORY_DIR,
     version: '',
     fileCount: 0,
+    updatedAt: 0
+  },
+  miHealth: {
+    available: false,
+    connected: false,
+    hasData: false,
+    syncing: false,
     updatedAt: 0
   },
   widgets: [],
@@ -1033,7 +1043,23 @@ async function handleAction(action) {
 }
 
 // ==================== 共享生活记忆目录 (DeskMemory，供 Muse / Desk Core 双向同步) ====================
-const MEMORY_PRIORITY = { 'schedule.md': 1, 'profile.md': 2, 'memo.md': 3 };
+const MEMORY_PRIORITY = { 'schedule.md': 1, 'profile.md': 2, 'memo.md': 3, 'health.md': 4 };
+
+const healthBridge = createHealthBridge({
+  memoryDir: MEMORY_DIR,
+  onMemoryUpdated: () => {
+    try { readDeskMemorySnapshot(); } catch (_) {}
+  }
+});
+
+async function sampleMiHealth() {
+  try {
+    state.miHealth = await healthBridge.syncNow();
+    return state.miHealth;
+  } catch (_) {
+    return state.miHealth;
+  }
+}
 
 function readDeskMemorySnapshot() {
   if (!fs.existsSync(MEMORY_DIR)) {
@@ -1358,6 +1384,15 @@ function createDeskHubServer() {
       return sendJson(res, result.ok ? 200 : 400, result);
     }
 
+    if (urlPath === '/api/mi-health' && req.method === 'GET') {
+      return sendJson(res, 200, { ok: true, ...healthBridge.getSnapshot() });
+    }
+
+    if (urlPath === '/api/mi-health/sync' && req.method === 'POST') {
+      const snap = await sampleMiHealth();
+      return sendJson(res, 200, { ok: true, ...snap });
+    }
+
     if (urlPath === '/api/notes' && req.method === 'GET') {
       return sendJson(res, 200, readNotes());
     }
@@ -1431,6 +1466,7 @@ function startBackgroundSamplers() {
   sampleTailscale();
   sampleServices();
   readDeskMemorySnapshot();
+  sampleMiHealth().catch(() => {});
   refreshWidgets(false).catch(() => {});
   sampleWeather().then(ok => {
     if (!ok) setTimeout(() => sampleWeather(false), 20000);
@@ -1444,6 +1480,7 @@ function startBackgroundSamplers() {
   setInterval(sampleServices, 6000);
   setInterval(sampleTailscale, 8000);
   setInterval(() => { try { readDeskMemorySnapshot(); } catch (_) {} }, 10000);
+  setInterval(() => { sampleMiHealth().catch(() => {}); }, 60000);
   setInterval(sampleDisks, 15000);
   setInterval(() => { refreshWidgets(false).catch(() => {}); }, 30000);
   setInterval(() => sampleWeather(false), 15 * 60 * 1000);

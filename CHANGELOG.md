@@ -2,6 +2,14 @@
 
 All notable changes to **Desk Hub** are documented in this file.
 
+## [4.1.0] - 2026-12-29
+
+### Added
+- **Local Mi Health Pro Wearable Health Bridge (`src/health-bridge.js`, `GET /api/mi-health`, `POST /api/mi-health/sync`)**:
+  - Automatically polls local loopback `Mi Health Pro` (`http://127.0.0.1:8000` by default, configurable via `MI_HEALTH_PRO_URL` / `MI_HEALTH_PRO_API_KEY`) for Xiaomi Band daily steps, heart rate / resting HR, sleep stages & score, SpO2, stress, 7-day trend, and archive coverage — silently degrading (`available: false`, zero errors) when not installed.
+  - Atomically syncs a compact Chinese Markdown summary to `Documents\DeskMemory\health.md` whenever health metrics change (feeding desktop Muse and triggering incremental sync to tablet `Desk Core` 24/7 offline cache without opening extra LAN ports).
+  - Exposes structured `miHealth` telemetry in `/api/status` and `/api/mi-health` (guarded by existing LAN IP allowlist and `DESK_HUB_TOKEN`), backed by unit tests in `test/otp-widgets-and-http.test.js`.
+
 ## [4.0.1] - 2026-12-28
 
 ### Fixed

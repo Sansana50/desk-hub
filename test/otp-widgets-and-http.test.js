@@ -213,3 +213,79 @@ test('前端 UI 性能红线与矢量图标完整性校验：零 CSS blur、纯 
   // 3. 进度条全面迁移至纯 GPU transform: scaleX，不再通过 .style.width 触发每秒 Layout
   assert.equal(/\.style\.width\s*=/.test(appJs), false, 'app.js 进度条应使用 setBarProgress (scaleX) 而非 .style.width');
 });
+
+test('Mi Health Pro 本地健康桥接：正常解析、生成 DeskMemory/health.md 且离线时不覆盖已有数据', async () => {
+  const { createHealthBridge, formatSleepDuration } = require('../src/health-bridge');
+  assert.equal(formatSleepDuration(452), '7小时32分');
+  assert.equal(formatSleepDuration(45), '45分');
+
+  const tmpMemDir = fs.mkdtempSync(path.join(os.tmpdir(), 'deskhub-health-mem-'));
+  let online = true;
+  let updatedCount = 0;
+
+  const mockFetch = async (url) => {
+    if (!online) throw new Error('ECONNREFUSED');
+    const makeRes = (obj) => ({ ok: true, json: async () => obj });
+    if (url.endsWith('/api/status')) {
+      return makeRes({ status: 'ok', data: { account: { connected: true }, queue: { running: 0, pending: 0 }, last_synced_at: '2026-12-29T12:00:00Z', stale: false } });
+    }
+    if (url.endsWith('/api/overview')) {
+      return makeRes({
+        status: 'ok',
+        data: {
+          date: '2026-12-29',
+          activity: { steps: 6842, distance_m: 4820, active_kcal: 245, goals: { steps: 8000 } },
+          heart: { latest_bpm: 72, resting_bpm: 58, min_bpm: 54, max_bpm: 112, samples: 120 },
+          sleep: { local_date: '2026-12-29', time_asleep_minutes: 452, sleep_score: 84, start_at: '2026-12-28T23:30:00+08:00', end_at: '2026-12-29T07:02:00+08:00', stages: [{ stage: 'deep', minutes: 108 }, { stage: 'light', minutes: 246 }, { stage: 'rem', minutes: 98 }] },
+          spo2: { latest: 98 },
+          stress: { latest: 34, level: 'normal' }
+        },
+        meta: { last_synced_at: '2026-12-29T12:00:00Z', stale: false }
+      });
+    }
+    if (url.endsWith('/api/daily')) {
+      return makeRes({ status: 'ok', data: { days: [{ date: '2026-12-29', steps: 6842, active_kcal: 245, distance_m: 4820 }] } });
+    }
+    if (url.endsWith('/api/sleep')) {
+      return makeRes({ status: 'ok', data: { sessions: [] } });
+    }
+    if (url.endsWith('/api/coverage')) {
+      return makeRes({ status: 'ok', data: { types: [{ data_type: 'daily_activity', rows: 90, first: '2026-10-01', last: '2026-12-29' }] } });
+    }
+    return { ok: false };
+  };
+
+  try {
+    const bridge = createHealthBridge({
+      baseUrl: 'http://127.0.0.1:8000',
+      memoryDir: tmpMemDir,
+      fetchFn: mockFetch,
+      onMemoryUpdated: () => { updatedCount++; }
+    });
+
+    const s1 = await bridge.syncNow();
+    assert.equal(s1.available, true);
+    assert.equal(s1.hasData, true);
+    assert.equal(s1.steps, 6842);
+    assert.equal(s1.heartLatest, 72);
+    assert.equal(s1.sleepText, '7小时32分');
+    assert.equal(s1.sleepDeepMin, 108);
+    assert.equal(updatedCount, 1);
+
+    const md = fs.readFileSync(path.join(tmpMemDir, 'health.md'), 'utf8');
+    assert.match(md, /6842 \/ 8000 步/);
+    assert.match(md, /7小时32分/);
+
+    // 内容未变时不重复写盘
+    await bridge.syncNow();
+    assert.equal(updatedCount, 1);
+
+    // 离线降级保留已有数据不清空
+    online = false;
+    const s2 = await bridge.syncNow();
+    assert.equal(s2.available, false);
+    assert.equal(s2.steps, 6842);
+  } finally {
+    try { fs.rmSync(tmpMemDir, { recursive: true, force: true }); } catch (_) {}
+  }
+});

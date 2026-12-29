@@ -5,7 +5,7 @@
 **Zero-dependency cross-platform desk dashboard, wireless compute dock, mini Stream Deck & unified notification center**  
 Built for old tablets, OLED phones & secondary displays — Proportional Scaling · Benchmarked Low-Heat · `<5ms` Persistent Agent · QR Connect
 
-[![Version](https://img.shields.io/badge/version-4.0.1-38bdf8?style=flat-square)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-4.1.0-38bdf8?style=flat-square)](./CHANGELOG.md)
 [![Desk Hub CI](https://github.com/Sansana50/desk-hub/actions/workflows/ci.yml/badge.svg)](https://github.com/Sansana50/desk-hub/actions/workflows/ci.yml)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-34d399?style=flat-square)](#project-structure)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D18.0.0-818cf8?style=flat-square)](#quick-start)
