@@ -611,6 +611,7 @@
         <button class="set-tab active" id="setTabWeather" onclick="switchSettingsTab('weather')" data-i18n="setTabWeather">🌤️ 护屏天气</button>
         <button class="set-tab" id="setTabUi" onclick="switchSettingsTab('ui')" data-i18n="setTabUi">🎛️ 界面监控</button>
         <button class="set-tab" id="setTabRule" onclick="switchSettingsTab('rule')" data-i18n="setTabRule">✨ 通知安全</button>
+        <button class="set-tab" id="setTabExtensions" onclick="switchSettingsTab('extensions')" data-i18n="setTabExt">🧩 拓展</button>
         <button class="set-tab" id="setTabConnect" onclick="switchSettingsTab('connect')" data-i18n="setTabConnect">📱 扫码连接</button>
       </div>
 
@@ -857,7 +858,87 @@
         </div>
       </div>
 
-      <!-- 分页 4：扫码连接平板 -->
+      <!-- 分页 4：拓展中心 -->
+      <div class="set-pane" id="setPaneExtensions">
+        <div class="ext-list-wrap" id="extListView">
+          <div class="ext-hub-intro">按需启用或关闭可选外挂模块；关闭后将停止对应后台同步与对外暴露，保持底座轻盈纯净。</div>
+          <div class="ext-grid">
+            <div class="ext-card" id="extCard_miHealth">
+              <div class="ext-card-head">
+                <div class="ext-card-title-wrap">
+                  <span class="ext-card-ico">⌚</span>
+                  <span class="ext-card-title">小米手环健康</span>
+                </div>
+                <label class="ext-switch" title="启用或关闭小米手环健康桥接">
+                  <input type="checkbox" id="extToggle_miHealth" checked onchange="toggleExtension('miHealth', this.checked)" />
+                  <span class="ext-switch-track"></span>
+                </label>
+              </div>
+              <div class="ext-card-desc">桥接本机 Mi Health Pro (:8000)，同步步数、睡眠与心率至 DeskMemory 与平板。</div>
+              <div class="ext-card-foot">
+                <span class="ext-status-pill"><span class="ext-status-dot" id="extDot_miHealth"></span><span id="extState_miHealth">等待检测…</span></span>
+                <button class="mini-btn" type="button" onclick="openExtensionPanel('miHealth')">查看 ›</button>
+              </div>
+            </div>
+
+            <div class="ext-card" id="extCard_lifeMemory">
+              <div class="ext-card-head">
+                <div class="ext-card-title-wrap">
+                  <span class="ext-card-ico">📚</span>
+                  <span class="ext-card-title">Muse 共享记忆</span>
+                </div>
+                <label class="ext-switch" title="启用或关闭 DeskMemory 共享记忆">
+                  <input type="checkbox" id="extToggle_lifeMemory" checked onchange="toggleExtension('lifeMemory', this.checked)" />
+                  <span class="ext-switch-track"></span>
+                </label>
+              </div>
+              <div class="ext-card-desc">向平板 Desk Core 双向同步 Documents\DeskMemory 课表、偏好与备忘。</div>
+              <div class="ext-card-foot">
+                <span class="ext-status-pill"><span class="ext-status-dot" id="extDot_lifeMemory"></span><span id="extState_lifeMemory">等待检测…</span></span>
+                <button class="mini-btn" type="button" onclick="openExtensionPanel('lifeMemory')">查看 ›</button>
+              </div>
+            </div>
+          </div>
+          <div class="ext-note-box">💡 AI 语音助手（小七）与 ESP32-S3 硬件外设拓展属于 24h 边缘中枢模块，在平板端 <b>Desk Core</b> 的「🧩 拓展」中可独立开关与配置。</div>
+        </div>
+
+        <div class="ext-detail-wrap" id="extDetailView">
+          <div class="ext-subpage" id="extPane_miHealth">
+            <div class="ext-sub-head">
+              <div class="ext-sub-left">
+                <button class="mini-btn" type="button" onclick="closeExtensionPanel()">← 返回</button>
+                <span class="ext-sub-title">⌚ 小米手环健康 (Mi Health Pro)</span>
+              </div>
+              <label class="ext-switch"><input type="checkbox" id="extSubToggle_miHealth" checked onchange="toggleExtension('miHealth', this.checked)" /><span class="ext-switch-track"></span></label>
+            </div>
+            <div class="ext-health-grid">
+              <div class="ext-health-kpi"><div class="ext-health-k">今日步数</div><div class="ext-health-v" id="extHealthSteps">--</div><div class="ext-health-s" id="extHealthStepsSub">--</div></div>
+              <div class="ext-health-kpi"><div class="ext-health-k">最近睡眠</div><div class="ext-health-v" id="extHealthSleep">--</div><div class="ext-health-s" id="extHealthSleepSub">--</div></div>
+              <div class="ext-health-kpi"><div class="ext-health-k">心率状态</div><div class="ext-health-v" id="extHealthHr">--</div><div class="ext-health-s" id="extHealthHrSub">--</div></div>
+              <div class="ext-health-kpi"><div class="ext-health-k">血氧 / 归档</div><div class="ext-health-v" id="extHealthSpo2">--</div><div class="ext-health-s" id="extHealthSpo2Sub">--</div></div>
+            </div>
+            <div class="set-save-bar">
+              <button class="mini-btn cyan" type="button" id="btnHubSyncMiHealth" onclick="syncHubMiHealthNow()">🔄 立即同步</button>
+            </div>
+          </div>
+
+          <div class="ext-subpage" id="extPane_lifeMemory">
+            <div class="ext-sub-head">
+              <div class="ext-sub-left">
+                <button class="mini-btn" type="button" onclick="closeExtensionPanel()">← 返回</button>
+                <span class="ext-sub-title">📚 Muse 共享生活记忆 (DeskMemory)</span>
+              </div>
+              <label class="ext-switch"><input type="checkbox" id="extSubToggle_lifeMemory" checked onchange="toggleExtension('lifeMemory', this.checked)" /><span class="ext-switch-track"></span></label>
+            </div>
+            <div class="setting-row" style="flex-direction:column;align-items:stretch;">
+              <div class="setting-title">本机记忆目录状态</div>
+              <div class="setting-desc" id="hubLifeMemDesc">等待同步 Documents\DeskMemory…</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 分页 5：扫码连接平板 -->
       <div class="set-pane" id="setPaneConnect">
         <div class="setting-row" style="flex-direction:column;align-items:stretch;">
           <div class="setting-title" data-i18n="setQrTitle">📱 平板 / 手机扫码直连</div>

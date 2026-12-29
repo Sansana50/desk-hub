@@ -1,5 +1,5 @@
 // =========================================================================
-// 桌面整合中心 · Desk Hub v4.1.0 — 零依赖跨平台桌面副屏中控台与无线算力坞底座
+// 桌面整合中心 · Desk Hub v4.2.0 — 零依赖跨平台桌面副屏中控台与无线算力坞底座
 // 模块分层：
 //   - src/security.js      : 私网/Tailscale IP 白名单、常量时间 Token 校验、SSRF 防护、原子 JSON 写入
 //   - src/config-schema.js : UI 配置、快捷宏与自定义 JSON 数据小组件规范化
@@ -30,7 +30,8 @@ const {
 } = require('./src/security');
 const {
   DEFAULT_UI_CONFIG,
-  normalizeUiConfig
+  normalizeUiConfig,
+  normalizeExtensions
 } = require('./src/config-schema');
 const {
   decodeXmlEntities,
@@ -60,7 +61,7 @@ if (process.platform === 'win32') {
   }
 }
 
-const APP_VERSION = '4.1.0';
+const APP_VERSION = '4.2.0';
 const PORT = parseInt(process.env.DESK_HUB_PORT || '8899', 10);
 const PUBLIC_DIR = path.resolve(__dirname, 'public');
 const PUBLIC_PREFIX = PUBLIC_DIR + path.sep;
@@ -295,6 +296,7 @@ const state = {
   platform: process.platform,
   authRequired: !!getAuthToken(),
   uiConfig: normalizeUiConfig(null),
+  extensions: normalizeExtensions(null),
   detected: {
     tailscale: false,
     spacedesk: false,
@@ -374,13 +376,15 @@ function loadConfig() {
       const parsed = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
       return {
         weather: parsed.weather || { auto: true, city: '', lat: null, lon: null },
-        ui: normalizeUiConfig(parsed.ui)
+        ui: normalizeUiConfig(parsed.ui),
+        extensions: normalizeExtensions(parsed.extensions)
       };
     }
   } catch (_) {}
   return {
     weather: { auto: true, city: '', lat: null, lon: null },
-    ui: normalizeUiConfig(null)
+    ui: normalizeUiConfig(null),
+    extensions: normalizeExtensions(null)
   };
 }
 
@@ -390,6 +394,7 @@ function saveConfig(cfg) {
 
 let appConfig = loadConfig();
 state.uiConfig = appConfig.ui;
+state.extensions = normalizeExtensions(appConfig.extensions);
 
 try {
   if (fs.existsSync(WEATHER_CACHE_FILE)) {
@@ -1053,8 +1058,13 @@ const healthBridge = createHealthBridge({
 });
 
 async function sampleMiHealth() {
+  if (appConfig.extensions && appConfig.extensions.miHealth === false) {
+    state.miHealth = { ...state.miHealth, available: false, disabled: true, syncing: false };
+    return state.miHealth;
+  }
   try {
-    state.miHealth = await healthBridge.syncNow();
+    const snap = await healthBridge.syncNow();
+    state.miHealth = { ...snap, disabled: false };
     return state.miHealth;
   } catch (_) {
     return state.miHealth;
@@ -1062,8 +1072,12 @@ async function sampleMiHealth() {
 }
 
 function readDeskMemorySnapshot() {
+  if (appConfig.extensions && appConfig.extensions.lifeMemory === false) {
+    state.memoryMeta = { exists: false, disabled: true, dir: MEMORY_DIR, version: '', fileCount: 0, updatedAt: 0 };
+    return { ok: true, disabled: true, exists: false, dir: MEMORY_DIR, version: '', updatedAt: 0, files: [] };
+  }
   if (!fs.existsSync(MEMORY_DIR)) {
-    state.memoryMeta = { exists: false, dir: MEMORY_DIR, version: '', fileCount: 0, updatedAt: 0 };
+    state.memoryMeta = { exists: false, disabled: false, dir: MEMORY_DIR, version: '', fileCount: 0, updatedAt: 0 };
     return { ok: true, exists: false, dir: MEMORY_DIR, version: '', updatedAt: 0, files: [] };
   }
   try {
@@ -1373,11 +1387,35 @@ function createDeskHubServer() {
       return sendJson(res, 200, { ok: r.ok, msg: r.msg });
     }
 
+    if (urlPath === '/api/extensions' && req.method === 'GET') {
+      return sendJson(res, 200, { ok: true, extensions: normalizeExtensions(appConfig.extensions) });
+    }
+
+    if (urlPath === '/api/extensions' && req.method === 'POST') {
+      if (!isRequestAuthorized(req, parsedUrl, expectedTok)) {
+        return sendJson(res, 401, { ok: false, authError: true, msg: '访问口令无效，请在设置中填写 DESK_HUB_TOKEN' });
+      }
+      const body = await readJsonBody(req);
+      if (body.__tooLarge) return sendJson(res, 413, { ok: false, msg: '请求体过大' });
+      const patch = body.extensions && typeof body.extensions === 'object' ? body.extensions : body;
+      appConfig.extensions = normalizeExtensions({ ...appConfig.extensions, ...patch });
+      state.extensions = appConfig.extensions;
+      saveConfig(appConfig);
+      if (appConfig.extensions.miHealth) sampleMiHealth().catch(() => {});
+      else state.miHealth = { ...state.miHealth, available: false, disabled: true, syncing: false };
+      readDeskMemorySnapshot();
+      broadcastSse('config', { ui: appConfig.ui, extensions: appConfig.extensions });
+      return sendJson(res, 200, { ok: true, extensions: appConfig.extensions, msg: '拓展模块状态已更新' });
+    }
+
     if (urlPath === '/api/memory' && req.method === 'GET') {
       return sendJson(res, 200, readDeskMemorySnapshot());
     }
 
     if (urlPath === '/api/memory/append' && req.method === 'POST') {
+      if (appConfig.extensions && appConfig.extensions.lifeMemory === false) {
+        return sendJson(res, 503, { ok: false, disabled: true, msg: '共享生活记忆拓展已关闭' });
+      }
       const body = await readJsonBody(req);
       if (body.__tooLarge) return sendJson(res, 413, { ok: false, msg: '请求体过大' });
       const result = appendDeskMemoryNote(body.text || body.content || '', body.file || 'memo.md');
@@ -1385,10 +1423,16 @@ function createDeskHubServer() {
     }
 
     if (urlPath === '/api/mi-health' && req.method === 'GET') {
-      return sendJson(res, 200, { ok: true, ...healthBridge.getSnapshot() });
+      if (appConfig.extensions && appConfig.extensions.miHealth === false) {
+        return sendJson(res, 200, { ok: true, ...state.miHealth, available: false, disabled: true });
+      }
+      return sendJson(res, 200, { ok: true, ...healthBridge.getSnapshot(), disabled: false });
     }
 
     if (urlPath === '/api/mi-health/sync' && req.method === 'POST') {
+      if (appConfig.extensions && appConfig.extensions.miHealth === false) {
+        return sendJson(res, 503, { ok: false, disabled: true, msg: '小米手环健康拓展已关闭' });
+      }
       const snap = await sampleMiHealth();
       return sendJson(res, 200, { ok: true, ...snap });
     }

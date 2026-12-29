@@ -2,6 +2,14 @@
 
 All notable changes to **Desk Hub** are documented in this file.
 
+## [4.2.0] - 2026-12-29
+
+### Added
+- **Unified Extensions Hub (`⚙️ Settings → 🧩 Extensions`, `GET/POST /api/extensions`)**:
+  - Introduced shared `DEFAULT_EXTENSIONS` & `normalizeExtensions` schema (`src/config-schema.js`) alongside true backend feature switches so optional add-ons stay cleanly isolated from the core dashboard.
+  - Added the **🧩 Extensions** tab (`public/index.html`, `public/style.css`, `public/app.js`) featuring obsidian-glass module cards with pure-GPU `translateX` switches and drill-down detail views for **Xiaomi Band Health (Mi Health Pro)** (with live 4-KPI preview + manual sync) and **Muse Shared Life Memory (DeskMemory)**.
+  - Disabling an extension stops its background polling and write endpoints cleanly without deleting stored data; protected by existing `DESK_HUB_TOKEN` auth and backed by new HTTP integration tests.
+
 ## [4.1.0] - 2026-12-29
 
 ### Added

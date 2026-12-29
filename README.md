@@ -5,7 +5,7 @@
 **零依赖（Zero npm dependencies）的跨平台桌面副屏中控台、无线算力坞底座、轻量 Stream Deck 与统一通知中心**  
 专为闲置旧平板、OLED 旧手机与桌面副屏深度打磨 —— 等比例缩放 · 实测低温护屏 · `<5ms` 常驻管道 · 扫码即连
 
-[![Version](https://img.shields.io/badge/version-4.1.0-38bdf8?style=flat-square)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-4.2.0-38bdf8?style=flat-square)](./CHANGELOG.md)
 [![Desk Hub CI](https://github.com/Sansana50/desk-hub/actions/workflows/ci.yml/badge.svg)](https://github.com/Sansana50/desk-hub/actions/workflows/ci.yml)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-34d399?style=flat-square)](#项目结构)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D18.0.0-818cf8?style=flat-square)](#快速开始)

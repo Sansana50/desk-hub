@@ -136,6 +136,41 @@ test('Desk Hub HTTP Server 集成测试：健康检查、Token 鉴权、SSE 总�
     assert.equal(badUriRes.status, 400);
     const traversalRes = await fetch(`${base}/..%2fpackage.json`);
     assert.equal(traversalRes.status, 404);
+
+    // 6. 统一拓展中心开关接口鉴权与真停用校验
+    assert.equal((await fetch(`${base}/api/extensions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ miHealth: false })
+    })).status, 401);
+
+    const disableExtRes = await fetch(`${base}/api/extensions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-DeskHub-Token': 'unit-test-hub-token' },
+      body: JSON.stringify({ miHealth: false, lifeMemory: false })
+    });
+    assert.equal(disableExtRes.status, 200);
+    const extData = await disableExtRes.json();
+    assert.equal(extData.extensions.miHealth, false);
+    assert.equal(extData.extensions.lifeMemory, false);
+
+    assert.equal((await fetch(`${base}/api/mi-health/sync`, {
+      method: 'POST',
+      headers: { 'X-DeskHub-Token': 'unit-test-hub-token' }
+    })).status, 503);
+    assert.equal((await fetch(`${base}/api/memory/append`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-DeskHub-Token': 'unit-test-hub-token' },
+      body: JSON.stringify({ text: 'test' })
+    })).status, 503);
+
+    // 恢复开启
+    const reEnableRes = await fetch(`${base}/api/extensions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-DeskHub-Token': 'unit-test-hub-token' },
+      body: JSON.stringify({ miHealth: true, lifeMemory: true })
+    });
+    assert.equal(reEnableRes.status, 200);
   } finally {
     if (prevTok === undefined) delete process.env.DESK_HUB_TOKEN;
     else process.env.DESK_HUB_TOKEN = prevTok;

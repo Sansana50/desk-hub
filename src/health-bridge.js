@@ -23,6 +23,11 @@ function formatSleepDuration(minutes) {
 
 function extractTimeHHMM(isoStr) {
   if (!isoStr || typeof isoStr !== 'string') return '';
+  const d = new Date(isoStr);
+  if (Number.isFinite(d.getTime())) {
+    const pad = n => String(n).padStart(2, '0');
+    return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
   const m = isoStr.match(/T(\d{2}:\d{2})/);
   return m ? m[1] : '';
 }
@@ -71,7 +76,7 @@ function normalizeMiHealthSnapshot({ statusRes, overviewRes, dailyRes, sleepRes,
     : [];
   const chosenSleep = ovData.sleep || (sleepSessions.length ? sleepSessions[sleepSessions.length - 1] : null);
   const sleepMinutes = chosenSleep
-    ? Math.round(Number(chosenSleep.time_asleep_minutes ?? chosenSleep.duration_minutes ?? 0))
+    ? Math.round(Number(chosenSleep.asleep_minutes ?? chosenSleep.time_asleep_minutes ?? chosenSleep.duration_minutes ?? 0))
     : 0;
   const stageMin = parseStageMinutes(chosenSleep);
 
@@ -80,7 +85,7 @@ function normalizeMiHealthSnapshot({ statusRes, overviewRes, dailyRes, sleepRes,
   const sleepByDate = new Map();
   for (const s of sleepSessions) {
     if (s && s.local_date) {
-      const mins = Math.round(Number(s.time_asleep_minutes ?? s.duration_minutes ?? 0));
+      const mins = Math.round(Number(s.asleep_minutes ?? s.time_asleep_minutes ?? s.duration_minutes ?? 0));
       if (mins > 0) sleepByDate.set(String(s.local_date), mins);
     }
   }
@@ -148,7 +153,7 @@ function normalizeMiHealthSnapshot({ statusRes, overviewRes, dailyRes, sleepRes,
     sleepDate: chosenSleep && chosenSleep.local_date ? String(chosenSleep.local_date) : '',
     sleepMinutes: sleepMinutes > 0 ? sleepMinutes : null,
     sleepText: sleepMinutes > 0 ? formatSleepDuration(sleepMinutes) : '',
-    sleepScore: chosenSleep && chosenSleep.sleep_score != null ? Math.round(Number(chosenSleep.sleep_score)) : null,
+    sleepScore: chosenSleep && (chosenSleep.sleep_score ?? chosenSleep.score) != null ? Math.round(Number(chosenSleep.sleep_score ?? chosenSleep.score)) : null,
     sleepBedtime: chosenSleep ? extractTimeHHMM(chosenSleep.start_at) : '',
     sleepWakeTime: chosenSleep ? extractTimeHHMM(chosenSleep.end_at) : '',
     sleepDeepMin: stageMin.deep,

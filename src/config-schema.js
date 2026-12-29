@@ -26,6 +26,28 @@ const DEFAULT_UI_CONFIG = {
   customWidgets: []
 };
 
+const DEFAULT_EXTENSIONS = {
+  voice: true,
+  esp32: true,
+  miHealth: true,
+  lifeMemory: true
+};
+
+function normalizeExtensions(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const readFlag = (v, fb = true) => {
+    if (v === undefined || v === null) return fb;
+    if (typeof v === 'object') return v.enabled !== false;
+    return v !== false;
+  };
+  return {
+    voice: readFlag(src.voice, DEFAULT_EXTENSIONS.voice),
+    esp32: readFlag(src.esp32, DEFAULT_EXTENSIONS.esp32),
+    miHealth: readFlag(src.miHealth, DEFAULT_EXTENSIONS.miHealth),
+    lifeMemory: readFlag(src.lifeMemory, DEFAULT_EXTENSIONS.lifeMemory)
+  };
+}
+
 /**
  * 统一兼容布尔值 (true/false) 与字符串 ('show'/'hide'/'auto')，与前端 resolveServiceVisible 严格一致
  */
@@ -144,9 +166,11 @@ function normalizeUiConfig(raw, defaultTitle = DEFAULT_UI_CONFIG.title) {
 
 module.exports = {
   DEFAULT_UI_CONFIG,
+  DEFAULT_EXTENSIONS,
   normalizeServiceMode,
   normalizeLunarMode,
   normalizeCustomActions,
   normalizeCustomWidgets,
-  normalizeUiConfig
+  normalizeUiConfig,
+  normalizeExtensions
 };

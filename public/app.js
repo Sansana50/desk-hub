@@ -193,6 +193,7 @@ const I18N = {
     setTabWeather: '🌤️ 护屏天气',
     setTabUi: '🎛️ 界面监控',
     setTabRule: '✨ 通知安全',
+    setTabExt: '🧩 拓展',
     setTabConnect: '📱 扫码连接',
     setWeatherCity: '🌤️ 天气所在城市',
     cityPlaceholder: '输入城市名（如 北京、上海、Tokyo）',
@@ -380,6 +381,7 @@ const I18N = {
     setTabWeather: '🌤️ Screen',
     setTabUi: '🎛️ Display',
     setTabRule: '✨ Alerts',
+    setTabExt: '🧩 Extensions',
     setTabConnect: '📱 Connect',
     setWeatherCity: '🌤️ Weather Location',
     cityPlaceholder: 'City name (e.g. Tokyo, London, Shanghai)',
@@ -659,12 +661,169 @@ function openSettingsModal(tab) {
 }
 
 function switchSettingsTab(tab) {
-  const map = { weather: ['setTabWeather', 'setPaneWeather'], ui: ['setTabUi', 'setPaneUi'], rule: ['setTabRule', 'setPaneRule'], connect: ['setTabConnect', 'setPaneConnect'] };
+  const map = {
+    weather: ['setTabWeather', 'setPaneWeather'],
+    ui: ['setTabUi', 'setPaneUi'],
+    rule: ['setTabRule', 'setPaneRule'],
+    extensions: ['setTabExtensions', 'setPaneExtensions'],
+    connect: ['setTabConnect', 'setPaneConnect']
+  };
   for (const [k, [tb, pn]] of Object.entries(map)) {
-    $(tb).classList.toggle('active', k === tab);
-    $(pn).classList.toggle('active', k === tab);
+    if ($(tb)) $(tb).classList.toggle('active', k === tab);
+    if ($(pn)) $(pn).classList.toggle('active', k === tab);
   }
   if (tab === 'connect') loadNetworkQr();
+  if (tab === 'extensions') {
+    if (typeof closeExtensionPanel === 'function') closeExtensionPanel();
+    if (typeof window.onExtensionsTabOpen === 'function') window.onExtensionsTabOpen();
+  }
+}
+
+// ==================== 🧩 统一拓展中心逻辑（Desk Hub / Desk Core 双端共用） ====================
+let latestExtensions = { voice: true, esp32: true, miHealth: true, lifeMemory: true };
+let activeExtPanelId = '';
+
+function openExtensionPanel(extId) {
+  activeExtPanelId = String(extId || '');
+  const listWrap = $('extListView');
+  const detailWrap = $('extDetailView');
+  if (!detailWrap) return;
+  if (listWrap) listWrap.classList.add('hidden');
+  detailWrap.classList.add('active');
+  document.querySelectorAll('.ext-subpage').forEach(p => {
+    p.classList.toggle('active', p.id === 'extPane_' + activeExtPanelId);
+  });
+  if (typeof window.onExtensionPanelOpen === 'function') {
+    window.onExtensionPanelOpen(activeExtPanelId);
+  }
+}
+
+function closeExtensionPanel() {
+  activeExtPanelId = '';
+  const listWrap = $('extListView');
+  const detailWrap = $('extDetailView');
+  if (listWrap) listWrap.classList.remove('hidden');
+  if (detailWrap) detailWrap.classList.remove('active');
+  document.querySelectorAll('.ext-subpage').forEach(p => p.classList.remove('active'));
+}
+
+function openExtensionsSettings(extId) {
+  if ($('modalCore')) closeModal('modalCore');
+  openModal('modalSettings');
+  switchSettingsTab('extensions');
+  if (extId) openExtensionPanel(extId);
+}
+
+async function toggleExtension(extId, enabled) {
+  const flag = !!enabled;
+  const prev = latestExtensions[extId] !== false;
+  latestExtensions = { ...latestExtensions, [extId]: flag };
+  syncExtensionSwitchDom();
+  if (IS_DEMO) {
+    showToast(flag ? '已在演示模式启用该拓展' : '已在演示模式关闭该拓展');
+    return;
+  }
+  try {
+    const res = await apiFetch('./api/extensions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ [extId]: flag })
+    });
+    const d = await res.json();
+    if (d && d.ok && d.extensions) {
+      latestExtensions = { ...latestExtensions, ...d.extensions };
+      syncExtensionSwitchDom();
+      const names = { voice: 'AI 语音助手', esp32: 'ESP32 硬件外设', miHealth: '小米手环健康', lifeMemory: 'Muse 共享记忆' };
+      showToast(`${names[extId] || extId}已${flag ? '启用' : '关闭'}`);
+      pollStatus();
+    } else {
+      latestExtensions = { ...latestExtensions, [extId]: prev };
+      syncExtensionSwitchDom();
+      showToast((d && d.msg) || '切换拓展状态失败');
+    }
+  } catch (_) {
+    latestExtensions = { ...latestExtensions, [extId]: prev };
+    syncExtensionSwitchDom();
+    showToast('切换拓展状态失败，请检查网络连接');
+  }
+}
+
+function syncExtensionSwitchDom() {
+  for (const key of ['voice', 'esp32', 'miHealth', 'lifeMemory']) {
+    const on = latestExtensions[key] !== false;
+    const card = $('extCard_' + key);
+    if (card) card.classList.toggle('disabled', !on);
+    const sw = $('extToggle_' + key);
+    if (sw) sw.checked = on;
+    const subSw = $('extSubToggle_' + key);
+    if (subSw) subSw.checked = on;
+  }
+}
+
+function renderExtensionsHub(d) {
+  if (!d || typeof d !== 'object') return;
+  const isCore = !!(d.core && d.core.isCore);
+  const exts = (isCore ? d.core.extensions : d.extensions) || latestExtensions;
+  latestExtensions = {
+    voice: exts.voice !== false,
+    esp32: exts.esp32 !== false,
+    miHealth: exts.miHealth !== false,
+    lifeMemory: exts.lifeMemory !== false
+  };
+  syncExtensionSwitchDom();
+
+  // 1) Mi Health 状态与 KPI 渲染（Desk Hub 与 Desk Core 双端共用）
+  const mh = isCore ? (d.core && d.core.miHealth) : d.miHealth;
+  const mhOn = latestExtensions.miHealth;
+  if ($('extDot_miHealth')) {
+    $('extDot_miHealth').className = 'ext-status-dot ' + (!mhOn ? '' : (mh && mh.hasData ? 'on' : (mh && mh.available ? 'warn' : '')));
+  }
+  if ($('extState_miHealth')) {
+    if (!mhOn) $('extState_miHealth').textContent = '已停用';
+    else if (mh && mh.hasData) $('extState_miHealth').textContent = mh.steps > 0 ? `今日 ${mh.steps} 步${mh.sleepText ? ' · 睡' + mh.sleepText : ''}` : `已归档 ${mh.totalRows || 0} 条`;
+    else if (mh && mh.available) $('extState_miHealth').textContent = mh.connected ? '后台回填中…' : '待扫码登录';
+    else $('extState_miHealth').textContent = '等待 Mi Health Pro (:8000)';
+  }
+  if ($('extHealthSteps')) $('extHealthSteps').textContent = mhOn && mh && mh.steps > 0 ? String(mh.steps) : '--';
+  if ($('extHealthStepsSub')) $('extHealthStepsSub').textContent = mhOn && mh && mh.hasData ? `目标 ${mh.stepGoal || 8000} · ${mh.activeKcal || 0} kcal` : '未同步';
+  if ($('extHealthSleep')) $('extHealthSleep').textContent = mhOn && mh && mh.sleepText ? mh.sleepText : '--';
+  if ($('extHealthSleepSub')) $('extHealthSleepSub').textContent = mhOn && mh && mh.sleepScore != null ? `评分 ${mh.sleepScore}${mh.sleepDeepMin != null ? ' · 深睡' + mh.sleepDeepMin + 'm' : ''}` : (mhOn && mh && mh.syncing ? '回填中…' : '等待睡眠记录');
+  if ($('extHealthHr')) $('extHealthHr').textContent = mhOn && mh && mh.heartLatest != null ? `${mh.heartLatest} bpm` : (mhOn && mh && mh.heartResting != null ? `${mh.heartResting} bpm` : '--');
+  if ($('extHealthHrSub')) $('extHealthHrSub').textContent = mhOn && mh && mh.heartResting != null ? `静息 ${mh.heartResting} bpm` : (mhOn && mh && mh.syncing ? '回填中…' : '心率样本');
+  if ($('extHealthSpo2')) $('extHealthSpo2').textContent = mhOn && mh && mh.spo2Latest != null ? `${mh.spo2Latest}%` : '--';
+  if ($('extHealthSpo2Sub')) $('extHealthSpo2Sub').textContent = mhOn && mh && mh.stressLatest != null ? `压力 ${mh.stressLatest}` : `归档 ${mh && mh.totalRows ? mh.totalRows : 0} 条`;
+
+  // 2) DeskMemory / Muse 共享记忆状态（Desk Hub 与 Desk Core 双端共用）
+  const lmOn = latestExtensions.lifeMemory;
+  const lm = isCore ? (d.core && d.core.lifeMemory) : d.memoryMeta;
+  if ($('extDot_lifeMemory')) {
+    $('extDot_lifeMemory').className = 'ext-status-dot ' + (!lmOn ? '' : (lm && lm.fileCount > 0 ? 'on' : 'warn'));
+  }
+  if ($('extState_lifeMemory')) {
+    if (!lmOn) $('extState_lifeMemory').textContent = '已停用';
+    else if (lm && lm.fileCount > 0) $('extState_lifeMemory').textContent = `已同步 ${lm.fileCount} 份记忆${lm.museCount ? ' · Muse ' + lm.museCount + ' 条' : ''}`;
+    else $('extState_lifeMemory').textContent = '等待 DeskMemory 目录';
+  }
+  if ($('hubLifeMemDesc')) {
+    if (!lmOn) $('hubLifeMemDesc').textContent = '共享生活记忆拓展已关闭（开启后自动向平板同步 Documents\\DeskMemory）';
+    else if (lm && lm.fileCount > 0) $('hubLifeMemDesc').textContent = `目录 ${lm.dir || 'Documents\\DeskMemory'} · 共 ${lm.fileCount} 份 Markdown 记忆文件`;
+    else $('hubLifeMemDesc').textContent = '在 Documents\\DeskMemory 写入课表、偏好或备忘 Markdown 后自动同步';
+  }
+}
+
+async function syncHubMiHealthNow() {
+  const btn = $('btnHubSyncMiHealth');
+  if (btn) btn.textContent = '⏳ 同步中…';
+  try {
+    const res = await apiFetch('./api/mi-health/sync', { method: 'POST' });
+    const d = await res.json();
+    showToast(d.ok ? (d.hasData ? `手环健康已刷新（今日 ${d.steps || 0} 步）` : '已检测 Mi Health Pro，等待数据回填') : (d.msg || '同步失败'));
+    setTimeout(pollStatus, 250);
+  } catch (_) {
+    showToast('同步手环健康失败');
+  } finally {
+    if (btn) btn.textContent = '🔄 立即同步';
+  }
 }
 
 function renderQuickCityChips() {
@@ -2014,6 +2173,7 @@ function renderStatusPayload(d) {
   }).join('') : `<div class="dev-item"><span class="dev-name">Tailscale not detected</span></div>`;
 
   if (Array.isArray(d.widgets)) renderCustomWidgets(d.widgets);
+  if (typeof renderExtensionsHub === 'function') renderExtensionsHub(d);
   if (standbyActive) updateStandbyPill();
   if (typeof window.onCoreStatusUpdate === 'function') window.onCoreStatusUpdate(d);
 }
