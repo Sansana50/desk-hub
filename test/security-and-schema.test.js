@@ -11,6 +11,11 @@ const {
   isLoopbackIP,
   isAllowedIP,
   timingSafeTokenMatch,
+  isTokenExplicitlyDisabled,
+  createAuthTokenManager,
+  isLoopbackHostHeader,
+  isSafeLoopbackOrigin,
+  isSafeLoopbackBypass,
   isRequestAuthorized,
   buildPairingUrl,
   validateExternalHttpUrl,
@@ -76,6 +81,101 @@ test('常量时间 Token 鉴权：支持多请求头、Query 参数并抵御长�
   assert.equal(buildPairingUrl('http://192.168.1.10:8899/', ''), 'http://192.168.1.10:8899/');
   assert.equal(buildPairingUrl('http://192.168.1.10:8899/', 'a+b/c=1'), 'http://192.168.1.10:8899/#token=a%2Bb%2Fc%3D1');
   assert.equal(buildPairingUrl('http://192.168.1.10:8899/#view=clock&token=old', 'newTok'), 'http://192.168.1.10:8899/#view=clock&token=newTok');
+});
+
+test('默认持久化 Token 生命周期：新装自动生成、存量升级不静默强开、支持 off 显式关闭', () => {
+  assert.equal(isTokenExplicitlyDisabled('off'), true);
+  assert.equal(isTokenExplicitlyDisabled('NONE'), true);
+  assert.equal(isTokenExplicitlyDisabled('false'), true);
+  assert.equal(isTokenExplicitlyDisabled('0'), true);
+  assert.equal(isTokenExplicitlyDisabled('my-token'), false);
+
+  // 1) 全新空目录：自动生成 24 位随机持久化 Token
+  const freshDir = fs.mkdtempSync(path.join(os.tmpdir(), 'deskhub-fresh-tok-'));
+  try {
+    const mgr = createAuthTokenManager({
+      dataDir: freshDir,
+      configFile: path.join(freshDir, 'config.json'),
+      envKeys: ['DESK_HUB_TOKEN'],
+      envObj: {}
+    });
+    const initRes = mgr.init();
+    assert.equal(initRes.generated, true);
+    assert.equal(initRes.source, 'file');
+    assert.equal(initRes.token.length, 24);
+    assert.equal(fs.existsSync(path.join(freshDir, 'auth-token')), true);
+    assert.equal(mgr.getActiveToken(), initRes.token);
+
+    // 环境变量显式设为 off 覆盖持久化文件
+    const mgrOff = createAuthTokenManager({
+      dataDir: freshDir,
+      configFile: path.join(freshDir, 'config.json'),
+      envKeys: ['DESK_HUB_TOKEN'],
+      envObj: { DESK_HUB_TOKEN: 'off' }
+    });
+    assert.equal(mgrOff.getActiveToken(), '');
+    assert.equal(mgrOff.resolveState().source, 'env-disabled');
+  } finally {
+    fs.rmSync(freshDir, { recursive: true, force: true });
+  }
+
+  // 2) 老用户升级（已存在 config.json 且无 auth-token）：不静默强开，支持一键生成启用
+  const legacyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'deskhub-legacy-tok-'));
+  try {
+    const cfgPath = path.join(legacyDir, 'config.json');
+    fs.writeFileSync(cfgPath, JSON.stringify({ ui: { title: 'Old' } }), 'utf8');
+    const mgr = createAuthTokenManager({
+      dataDir: legacyDir,
+      configFile: cfgPath,
+      envKeys: ['DESK_HUB_TOKEN'],
+      envObj: {}
+    });
+    const initRes = mgr.init();
+    assert.equal(initRes.generated, false);
+    assert.equal(initRes.legacyUpgrade, true);
+    assert.equal(mgr.getActiveToken(), '');
+    assert.equal(fs.existsSync(path.join(legacyDir, 'auth-token')), false);
+
+    const enabled = mgr.enableGeneratedToken();
+    assert.equal(enabled.ok, true);
+    assert.equal(enabled.token.length, 24);
+    assert.equal(mgr.getActiveToken(), enabled.token);
+  } finally {
+    fs.rmSync(legacyDir, { recursive: true, force: true });
+  }
+});
+
+test('本机回环豁免防 DNS Rebinding 与防浏览器跨站 CSRF 盲打约束', () => {
+  assert.equal(isLoopbackHostHeader('127.0.0.1:8899'), true);
+  assert.equal(isLoopbackHostHeader('localhost:8899'), true);
+  assert.equal(isLoopbackHostHeader('[::1]:8899'), true);
+  assert.equal(isLoopbackHostHeader('evil.rebind.test:8899'), false);
+  assert.equal(isLoopbackHostHeader('127.0.0.1.evil.test'), false);
+
+  assert.equal(isSafeLoopbackOrigin('http://127.0.0.1:8899'), true);
+  assert.equal(isSafeLoopbackOrigin('http://localhost:8890'), true);
+  assert.equal(isSafeLoopbackOrigin('http://[::1]:8890'), true);
+  assert.equal(isSafeLoopbackOrigin('https://evil.example'), false);
+  assert.equal(isSafeLoopbackOrigin('null'), false);
+
+  const u = new URL('http://127.0.0.1:8899/api/notify');
+  // 合法本机原生客户端（无 Origin）与本机同源浏览器：豁免放行
+  assert.equal(isSafeLoopbackBypass({ headers: { host: '127.0.0.1:8899' } }, '127.0.0.1'), true);
+  assert.equal(isSafeLoopbackBypass({ headers: { host: 'localhost:8899', origin: 'http://localhost:8899', 'sec-fetch-site': 'same-origin' } }, '::1'), true);
+  assert.equal(isRequestAuthorized({ headers: { host: '127.0.0.1:8899' } }, u, 's3cr3t', { remoteIp: '127.0.0.1', allowLoopbackBypass: true }), true);
+
+  // 恶意跨站 Origin / Origin: null / Sec-Fetch-Site: cross-site / 外部 Referer / DNS Rebinding Host：全部拦截
+  assert.equal(isSafeLoopbackBypass({ headers: { host: '127.0.0.1:8899', origin: 'https://evil.example' } }, '127.0.0.1'), false);
+  assert.equal(isSafeLoopbackBypass({ headers: { host: '127.0.0.1:8899', origin: 'null' } }, '127.0.0.1'), false);
+  assert.equal(isSafeLoopbackBypass({ headers: { host: '127.0.0.1:8899', 'sec-fetch-site': 'cross-site' } }, '127.0.0.1'), false);
+  assert.equal(isSafeLoopbackBypass({ headers: { host: '127.0.0.1:8899', referer: 'https://evil.example/page' } }, '127.0.0.1'), false);
+  assert.equal(isSafeLoopbackBypass({ headers: { host: '127.0.0.1:8899', referer: 'http://127.0.0.1:8899/' } }, '127.0.0.1'), true);
+  assert.equal(isSafeLoopbackBypass({ headers: { host: 'evil.rebind.test:8899' } }, '127.0.0.1'), false);
+  assert.equal(isRequestAuthorized({ headers: { host: '127.0.0.1:8899', origin: 'https://evil.example' } }, u, 's3cr3t', { remoteIp: '127.0.0.1', allowLoopbackBypass: true }), false);
+  assert.equal(isRequestAuthorized({ headers: { host: '127.0.0.1:8899', referer: 'https://evil.example/page' } }, u, 's3cr3t', { remoteIp: '127.0.0.1', allowLoopbackBypass: true }), false);
+
+  // 非回环局域网 IP 无口令始终拒绝
+  assert.equal(isRequestAuthorized({ headers: { host: '127.0.0.1:8899' } }, u, 's3cr3t', { remoteIp: '192.168.1.50', allowLoopbackBypass: true }), false);
 });
 
 test('SSRF 与递归风暴防护：拦截元数据地址、非法协议与本机自递归接口', () => {

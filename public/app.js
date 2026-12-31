@@ -275,8 +275,9 @@ const I18N = {
     noUnread: '暂无未读通知',
     sbPomo: '🍅 专注进行中 · 剩余 ',
     sbUnreadMid: ' 条未读通知 · ',
-    authOn: '主机已启用 DESK_HUB_TOKEN 口令保护（写操作需匹配口令）',
-    authOff: '主机未启用口令保护（仅私网 / Tailscale IP 放行）',
+    authOn: '已启用访问口令保护（跨机需匹配口令，本机免填，扫码自动配对）',
+    authOff: '当前未启用访问口令（仅私网 / Tailscale 放行，共享网络建议一键启用）',
+    btnEnableToken: '🔑 一键启用',
     demoBtnEnter: '进入演示',
     demoBtnExit: '退出演示',
     demoNotifyBtn: '发示例通知',
@@ -463,8 +464,9 @@ const I18N = {
     noUnread: 'All caught up',
     sbPomo: '🍅 Focus active · ',
     sbUnreadMid: ' unread · ',
-    authOn: 'DESK_HUB_TOKEN protection enabled on host',
-    authOff: 'No token required (Private LAN / Tailscale IP allowlist active)',
+    authOn: 'Access token enabled (required across LAN, localhost exempt, QR auto-pairs)',
+    authOff: 'No token enabled (Private LAN allowlist active; recommended on shared Wi-Fi)',
+    btnEnableToken: '🔑 Enable Token',
     demoBtnEnter: 'Try Demo',
     demoBtnExit: 'Exit Demo',
     demoNotifyBtn: 'Test Alert',
@@ -1363,6 +1365,34 @@ function clearLocalToken() {
   showToast(activeLang === 'en' ? 'Token cleared' : '已清空本地访问口令');
 }
 
+async function enableAutoAuthToken() {
+  if (IS_DEMO) {
+    showToast(activeLang === 'en' ? 'Unavailable in Demo Mode' : '演示模式下不可用');
+    return;
+  }
+  try {
+    const res = await apiFetch('./api/auth/enable', { method: 'POST' });
+    const d = await res.json();
+    if (!res.ok || !d.ok) {
+      showToast(d.msg || (activeLang === 'en' ? 'Failed to enable token' : '启用访问口令失败'));
+      return;
+    }
+    if (d.token) {
+      localAuthToken = d.token;
+      localStorage.setItem('deskHub_token', d.token);
+      if ($('cfgAuthToken')) $('cfgAuthToken').value = d.token;
+      if (typeof startHubSse === 'function') startHubSse();
+      if (typeof window.onAuthTokenChanged === 'function') window.onAuthTokenChanged(d.token);
+    }
+    if ($('authStatusDesc')) $('authStatusDesc').textContent = t('authOn');
+    if ($('btnEnableAutoToken')) $('btnEnableAutoToken').style.display = 'none';
+    loadNetworkQr();
+    showToast(d.msg || (activeLang === 'en' ? '🔐 Access token enabled' : '🔐 已生成并启用访问口令'));
+  } catch (_) {
+    showToast(activeLang === 'en' ? 'Failed to enable token' : '启用访问口令失败，请检查网络连接');
+  }
+}
+
 async function loadNetworkQr() {
   const grid = $('qrConnectGrid');
   if (!grid) return;
@@ -2087,6 +2117,9 @@ function renderStatusPayload(d) {
 
   if ($('authStatusDesc')) {
     $('authStatusDesc').textContent = d.authRequired ? t('authOn') : t('authOff');
+  }
+  if ($('btnEnableAutoToken')) {
+    $('btnEnableAutoToken').style.display = (!d.authRequired && !IS_DEMO) ? '' : 'none';
   }
   $('connDot').classList.remove('offline');
 

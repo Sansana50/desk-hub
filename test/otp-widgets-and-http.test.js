@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 
@@ -81,7 +82,9 @@ test('extractJsonPath 与 createWidgetFetcher 支持嵌套提取、缓存并免�
 
 test('Desk Hub HTTP Server 集成测试：健康检查、Token 鉴权、SSE 总线与 413 保护', async () => {
   const prevTok = process.env.DESK_HUB_TOKEN;
+  const prevLoopReq = process.env.DESK_REQUIRE_LOOPBACK_TOKEN;
   process.env.DESK_HUB_TOKEN = 'unit-test-hub-token';
+  process.env.DESK_REQUIRE_LOOPBACK_TOKEN = '1';
   const srv = createDeskHubServer();
 
   await new Promise(resolve => srv.listen(0, '127.0.0.1', resolve));
@@ -96,11 +99,19 @@ test('Desk Hub HTTP Server 集成测试：健康检查、Token 鉴权、SSE 总�
     assert.equal(hJson.ok, true);
     assert.equal(hJson.version, APP_VERSION);
 
-    const netJson = await (await fetch(`${base}/api/network`)).json();
+    // 严格回环模式 (DESK_REQUIRE_LOOPBACK_TOKEN=1)：无口令本机访问 /api/network 与 /qr 绝不得内嵌口令，/api/auth/enable 返回 403
+    const unauthNet = await (await fetch(`${base}/api/network`)).json();
+    assert.equal(unauthNet.ok, true);
+    assert.equal(unauthNet.authRequired, true);
+    assert.equal(unauthNet.tokenEmbedded, false);
+    assert.equal((await fetch(`${base}/api/auth/enable`, { method: 'POST' })).status, 403);
+
+    // 携带有效口令后 /api/network 与 /qr 正常内嵌配对口令，且 HTML 明文不回显口令
+    const netJson = await (await fetch(`${base}/api/network`, { headers: { 'X-DeskHub-Token': 'unit-test-hub-token' } })).json();
     assert.equal(netJson.ok, true);
     assert.equal(netJson.authRequired, true);
     assert.equal(netJson.tokenEmbedded, true);
-    const qrHtml = await (await fetch(`${base}/qr`)).text();
+    const qrHtml = await (await fetch(`${base}/qr`, { headers: { 'X-DeskHub-Token': 'unit-test-hub-token' } })).text();
     assert.match(qrHtml, /已自动内嵌访问口令/);
     assert.equal(qrHtml.includes('unit-test-hub-token'), false, '/qr HTML 文本不得明文泄露访问口令');
 
@@ -182,6 +193,83 @@ test('Desk Hub HTTP Server 集成测试：健康检查、Token 鉴权、SSE 总�
   } finally {
     if (prevTok === undefined) delete process.env.DESK_HUB_TOKEN;
     else process.env.DESK_HUB_TOKEN = prevTok;
+    if (prevLoopReq === undefined) delete process.env.DESK_REQUIRE_LOOPBACK_TOKEN;
+    else process.env.DESK_REQUIRE_LOOPBACK_TOKEN = prevLoopReq;
+    await new Promise(resolve => srv.close(resolve));
+  }
+});
+
+test('Desk Hub HTTP Server 默认模式：本机合法回环免密放行、恶意跨站与 DNS Rebinding 严格 401/403', async () => {
+  const prevTok = process.env.DESK_HUB_TOKEN;
+  const prevLoopReq = process.env.DESK_REQUIRE_LOOPBACK_TOKEN;
+  const prevHubLoopReq = process.env.DESK_HUB_REQUIRE_LOOPBACK_TOKEN;
+  delete process.env.DESK_REQUIRE_LOOPBACK_TOKEN;
+  delete process.env.DESK_HUB_REQUIRE_LOOPBACK_TOKEN;
+  process.env.DESK_HUB_TOKEN = 'loopback-guard-token';
+
+  const srv = createDeskHubServer();
+  await new Promise(resolve => srv.listen(0, '127.0.0.1', resolve));
+  const port = srv.address().port;
+  const base = `http://127.0.0.1:${port}`;
+
+  const rawHttpPost = (headersObj, bodyStr = '{"title":"t","body":"b"}') => new Promise((resolve, reject) => {
+    const req = http.request({
+      hostname: '127.0.0.1',
+      port,
+      path: '/api/notify',
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(bodyStr), ...headersObj }
+    }, (res) => {
+      res.resume();
+      res.on('end', () => resolve(res.statusCode));
+    });
+    req.on('error', reject);
+    req.end(bodyStr);
+  });
+
+  try {
+    // 1) 合法本机回环原生请求（无 Origin，合法 Host）免 Token 放行
+    const okRes = await fetch(`${base}/api/notify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ source: 'Local', title: 'OK', body: 'loopback ok' })
+    });
+    assert.equal(okRes.status, 200);
+
+    // 2) 跨站 Origin / Origin: null / Sec-Fetch-Site: cross-site / 外部 Referer (旧 WebView GET CSRF) / DNS Rebinding Host 全部严格返回 401
+    assert.equal(await rawHttpPost({ Host: `127.0.0.1:${port}`, Origin: 'https://evil.example' }), 401);
+    assert.equal(await rawHttpPost({ Host: `127.0.0.1:${port}`, Origin: 'null' }), 401);
+    assert.equal(await rawHttpPost({ Host: `127.0.0.1:${port}`, 'Sec-Fetch-Site': 'cross-site' }), 401);
+    assert.equal(await rawHttpPost({ Host: `127.0.0.1:${port}`, Referer: 'https://evil.example/page' }), 401);
+    assert.equal(await rawHttpPost({ Host: 'evil.rebind.test:8899' }), 401);
+
+    // 3) 跨站请求访问 /api/network 不得内嵌口令二维码
+    const evilNet = await (await fetch(`${base}/api/network`, {
+      headers: { Origin: 'https://evil.example', 'Sec-Fetch-Site': 'cross-site' }
+    })).json();
+    assert.equal(evilNet.authRequired, true);
+    assert.equal(evilNet.tokenEmbedded, false);
+
+    // 4) 跨站调用 POST /api/auth/enable 严格拒绝 403；空口令模式本机调用返回新 24 位口令
+    const evilEnable = await fetch(`${base}/api/auth/enable`, {
+      method: 'POST',
+      headers: { Origin: 'https://evil.example', 'Sec-Fetch-Site': 'cross-site' }
+    });
+    assert.equal(evilEnable.status, 403);
+
+    delete process.env.DESK_HUB_TOKEN;
+    const localEnable = await fetch(`${base}/api/auth/enable`, { method: 'POST' });
+    assert.equal(localEnable.status, 200);
+    const enabledJson = await localEnable.json();
+    assert.equal(enabledJson.ok, true);
+    assert.equal(enabledJson.token.length, 24);
+  } finally {
+    if (prevTok === undefined) delete process.env.DESK_HUB_TOKEN;
+    else process.env.DESK_HUB_TOKEN = prevTok;
+    if (prevLoopReq === undefined) delete process.env.DESK_REQUIRE_LOOPBACK_TOKEN;
+    else process.env.DESK_REQUIRE_LOOPBACK_TOKEN = prevLoopReq;
+    if (prevHubLoopReq === undefined) delete process.env.DESK_HUB_REQUIRE_LOOPBACK_TOKEN;
+    else process.env.DESK_HUB_REQUIRE_LOOPBACK_TOKEN = prevHubLoopReq;
     await new Promise(resolve => srv.close(resolve));
   }
 });

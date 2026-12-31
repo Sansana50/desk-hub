@@ -60,9 +60,206 @@ function timingSafeTokenMatch(provided, expected) {
 }
 
 /**
- * 校验 HTTP 请求是否携带有效访问口令（支持 X-DeskHub-Token、Authorization Bearer 与 ?token=）
+ * 判断环境变量或持久化口令文件是否显式关闭鉴权（off / none / false / 0）
  */
-function isRequestAuthorized(req, parsedUrl, expectedToken) {
+function isTokenExplicitlyDisabled(rawVal) {
+  const s = String(rawVal || '').trim().toLowerCase();
+  return s === 'off' || s === 'none' || s === 'false' || s === '0';
+}
+
+/**
+ * 生成 24 字符 URL-safe 随机访问口令（144 bits 熵）
+ */
+function generateRandomAuthToken() {
+  return crypto.randomBytes(18).toString('base64url');
+}
+
+/**
+ * 原子写入独立持久化口令文件（尝试设置 0o600 私有权限，防止残留 .tmp）
+ */
+function writeAuthTokenFileSync(tokenFilePath, tokenValue) {
+  if (!tokenFilePath) return false;
+  const dir = path.dirname(tokenFilePath);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  const content = String(tokenValue || '').trim() + '\n';
+  const tmpFile = `${tokenFilePath}.${process.pid}.${Date.now().toString(36)}.tmp`;
+  try {
+    fs.writeFileSync(tmpFile, content, { encoding: 'utf8', mode: 0o600 });
+    try { fs.chmodSync(tmpFile, 0o600); } catch (_) {}
+    try {
+      fs.renameSync(tmpFile, tokenFilePath);
+    } catch (_) {
+      fs.writeFileSync(tokenFilePath, content, { encoding: 'utf8', mode: 0o600 });
+      try { fs.unlinkSync(tmpFile); } catch (_) {}
+    }
+    try { fs.chmodSync(tokenFilePath, 0o600); } catch (_) {}
+    return true;
+  } catch (_) {
+    try { if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile); } catch (_) {}
+    return false;
+  }
+}
+
+/**
+ * 创建持久化口令管理器：
+ * 优先级：环境变量 (DESK_*_TOKEN) > data/auth-token > 全新安装自动生成（存量配置升级不静默强开）
+ */
+function createAuthTokenManager({
+  dataDir,
+  configFile,
+  envKeys = ['DESK_HUB_TOKEN'],
+  envObj = process.env
+} = {}) {
+  const tokenFile = path.join(String(dataDir || '.'), 'auth-token');
+
+  function readEnvState() {
+    for (const key of envKeys) {
+      if (!Object.prototype.hasOwnProperty.call(envObj, key)) continue;
+      const raw = String(envObj[key] || '').trim();
+      if (!raw) continue;
+      if (isTokenExplicitlyDisabled(raw)) {
+        return { token: '', source: 'env-disabled', envKey: key, disabled: true };
+      }
+      return { token: raw, source: 'env', envKey: key, disabled: false };
+    }
+    return null;
+  }
+
+  function readFileState() {
+    try {
+      if (!fs.existsSync(tokenFile)) return null;
+      const raw = fs.readFileSync(tokenFile, 'utf8').trim();
+      if (!raw) return null;
+      if (isTokenExplicitlyDisabled(raw)) {
+        return { token: '', source: 'file-disabled', disabled: true };
+      }
+      return { token: raw, source: 'file', disabled: false };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function resolveState() {
+    const envSt = readEnvState();
+    if (envSt) return envSt;
+    const fileSt = readFileState();
+    if (fileSt) return fileSt;
+    return { token: '', source: 'none', disabled: false };
+  }
+
+  function init({ isFreshInstall } = {}) {
+    const cur = resolveState();
+    if (cur.source !== 'none') {
+      return { ...cur, generated: false, legacyUpgrade: false };
+    }
+    const fresh = typeof isFreshInstall === 'boolean'
+      ? isFreshInstall
+      : !(configFile && fs.existsSync(configFile));
+    if (fresh) {
+      const tok = generateRandomAuthToken();
+      if (writeAuthTokenFileSync(tokenFile, tok)) {
+        return { token: tok, source: 'file', disabled: false, generated: true, legacyUpgrade: false };
+      }
+    }
+    return { token: '', source: 'none', disabled: false, generated: false, legacyUpgrade: !fresh };
+  }
+
+  function enableGeneratedToken() {
+    const envSt = readEnvState();
+    if (envSt && envSt.token) {
+      return { ok: false, msg: `当前已通过环境变量 ${envSt.envKey} 固定配置访问口令` };
+    }
+    if (envSt && envSt.disabled) {
+      return { ok: false, msg: `当前环境变量 ${envSt.envKey} 已显式关闭口令保护，请移除后再启用` };
+    }
+    const tok = generateRandomAuthToken();
+    if (!writeAuthTokenFileSync(tokenFile, tok)) {
+      return { ok: false, msg: '写入 data/auth-token 失败，请检查目录写权限' };
+    }
+    return { ok: true, token: tok, source: 'file' };
+  }
+
+  return {
+    tokenFile,
+    resolveState,
+    getActiveToken: () => resolveState().token,
+    init,
+    enableGeneratedToken
+  };
+}
+
+/**
+ * 校验 Host 头是否严格为本机回环主机名（防 DNS Rebinding）
+ */
+function isLoopbackHostHeader(rawHost) {
+  const s = String(rawHost || '').trim().toLowerCase();
+  if (!s || /[\s/@\\]/.test(s)) return false;
+  if (s.startsWith('[')) {
+    const m = s.match(/^\[([^\]]+)\](?::\d{1,5})?$/);
+    return !!(m && m[1] === '::1');
+  }
+  const m = s.match(/^([^:]+)(?::\d{1,5})?$/);
+  if (!m) return false;
+  return m[1] === '127.0.0.1' || m[1] === 'localhost';
+}
+
+/**
+ * 校验浏览器 Origin 头是否严格为同源本机回环（拒绝任意外部域及 Origin: null 沙盒盲打）
+ */
+function isSafeLoopbackOrigin(rawOrigin) {
+  const s = String(rawOrigin || '').trim();
+  if (!s || s.toLowerCase() === 'null') return false;
+  let parsed;
+  try {
+    parsed = new URL(s);
+  } catch (_) {
+    return false;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+  const host = (parsed.hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  return host === '127.0.0.1' || host === 'localhost' || host === '::1';
+}
+
+/**
+ * 本机回环免 Token 豁免硬约束：
+ * 必须同时满足：
+ *   1) 来源套接字确为本机回环 IP；
+ *   2) Host 头严格为回环（防 DNS Rebinding）；
+ *   3) Sec-Fetch-Site 不得为 cross-site；
+ *   4) 若携带 Origin 或 Referer，必须严格为本机回环源（防浏览器跨站盲打及旧版 WebView GET CSRF）。
+ */
+function isSafeLoopbackBypass(req, remoteIp) {
+  if (!isLoopbackIP(remoteIp)) return false;
+  const headers = (req && req.headers) || {};
+  if (!isLoopbackHostHeader(headers.host)) return false;
+  const secFetchSite = String(headers['sec-fetch-site'] || '').trim().toLowerCase();
+  if (secFetchSite === 'cross-site') return false;
+  if (headers.origin !== undefined && String(headers.origin).trim() !== '') {
+    if (!isSafeLoopbackOrigin(headers.origin)) return false;
+  }
+  if (headers.referer !== undefined && String(headers.referer).trim() !== '') {
+    if (!isSafeLoopbackOrigin(headers.referer)) return false;
+  }
+  return true;
+}
+
+/**
+ * 检查是否通过环境变量强制要求本机回环请求也必须携带 Token
+ */
+function isLoopbackTokenRequired(envKeys = ['DESK_REQUIRE_LOOPBACK_TOKEN'], envObj = process.env) {
+  for (const key of envKeys) {
+    const raw = String(envObj[key] || '').trim().toLowerCase();
+    if (raw === '1' || raw === 'true' || raw === 'yes' || raw === 'on') return true;
+  }
+  return false;
+}
+
+/**
+ * 校验 HTTP 请求是否携带有效访问口令（支持 X-DeskHub-Token、Authorization Bearer、?token= 及受约束的本机回环豁免）
+ */
+function isRequestAuthorized(req, parsedUrl, expectedToken, options = {}) {
   const token = String(expectedToken || '').trim();
   if (!token) return true;
   const headers = (req && req.headers) || {};
@@ -72,6 +269,9 @@ function isRequestAuthorized(req, parsedUrl, expectedToken) {
   if (rawHeader && timingSafeTokenMatch(rawHeader, token)) return true;
   const queryTok = parsedUrl && parsedUrl.searchParams ? String(parsedUrl.searchParams.get('token') || '').trim() : '';
   if (queryTok && timingSafeTokenMatch(queryTok, token)) return true;
+  if (options && options.allowLoopbackBypass && isSafeLoopbackBypass(req, options.remoteIp)) {
+    return true;
+  }
   return false;
 }
 
@@ -253,6 +453,14 @@ module.exports = {
   isLoopbackIP,
   isAllowedIP,
   timingSafeTokenMatch,
+  isTokenExplicitlyDisabled,
+  generateRandomAuthToken,
+  writeAuthTokenFileSync,
+  createAuthTokenManager,
+  isLoopbackHostHeader,
+  isSafeLoopbackOrigin,
+  isSafeLoopbackBypass,
+  isLoopbackTokenRequired,
   isRequestAuthorized,
   buildPairingUrl,
   validateExternalHttpUrl,

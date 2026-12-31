@@ -21,6 +21,9 @@ const qr = require('./qr');
 const {
   isLoopbackIP,
   isAllowedIP,
+  createAuthTokenManager,
+  isSafeLoopbackBypass,
+  isLoopbackTokenRequired,
   isRequestAuthorized,
   buildPairingUrl,
   validateExternalHttpUrl,
@@ -83,8 +86,21 @@ if (!fs.existsSync(DATA_DIR)) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
 }
 
+const isFreshInstall = !fs.existsSync(CONFIG_FILE);
+const authTokenManager = createAuthTokenManager({
+  dataDir: DATA_DIR,
+  configFile: CONFIG_FILE,
+  envKeys: ['DESK_HUB_TOKEN']
+});
+const initialAuthState = authTokenManager.init({ isFreshInstall });
+
 function getAuthToken() {
-  return String(process.env.DESK_HUB_TOKEN || '').trim();
+  return authTokenManager.getActiveToken();
+}
+
+function isReqAuthorizedForHub(req, parsedUrl, remoteIp, expectedTok) {
+  const allowLoopbackBypass = !isLoopbackTokenRequired(['DESK_REQUIRE_LOOPBACK_TOKEN', 'DESK_HUB_REQUIRE_LOOPBACK_TOKEN']);
+  return isRequestAuthorized(req, parsedUrl, expectedTok, { remoteIp, allowLoopbackBypass });
 }
 
 // ==================== 实时 SSE 事件总线 (/api/stream) ====================
@@ -1215,7 +1231,7 @@ function createDeskHubServer() {
     }
 
     if (urlPath === '/api/network' && req.method === 'GET') {
-      const canEmbedTok = !!expectedTok && (isLoopbackIP(remoteIp) || isRequestAuthorized(req, parsedUrl, expectedTok));
+      const canEmbedTok = !!expectedTok && isReqAuthorizedForHub(req, parsedUrl, remoteIp, expectedTok);
       const urls = getNetworkUrls({ embedToken: canEmbedTok ? expectedTok : '' });
       return sendJson(res, 200, {
         ok: true,
@@ -1228,11 +1244,33 @@ function createDeskHubServer() {
     }
 
     if (urlPath === '/qr' && req.method === 'GET') {
-      const canEmbedTok = !!expectedTok && (isLoopbackIP(remoteIp) || isRequestAuthorized(req, parsedUrl, expectedTok));
+      const canEmbedTok = !!expectedTok && isReqAuthorizedForHub(req, parsedUrl, remoteIp, expectedTok);
       const html = Buffer.from(renderQrConnectPage({ embedToken: canEmbedTok ? expectedTok : '', authRequired: !!expectedTok }), 'utf8');
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Length': html.length });
       res.end(html);
       return;
+    }
+
+    if (urlPath === '/api/auth/enable' && req.method === 'POST') {
+      const loopbackTokRequired = isLoopbackTokenRequired(['DESK_REQUIRE_LOOPBACK_TOKEN', 'DESK_HUB_REQUIRE_LOOPBACK_TOKEN']);
+      const allowed = expectedTok
+        ? isReqAuthorizedForHub(req, parsedUrl, remoteIp, expectedTok)
+        : (!loopbackTokRequired && isSafeLoopbackBypass(req, remoteIp));
+      if (!allowed) {
+        return sendJson(res, 403, { ok: false, authError: true, msg: '仅允许本机安全请求或已认证设备启用访问口令' });
+      }
+      const enabled = authTokenManager.enableGeneratedToken();
+      if (!enabled.ok) {
+        return sendJson(res, 400, { ok: false, msg: enabled.msg });
+      }
+      state.authRequired = true;
+      broadcastSse('config', { uiConfig: appConfig.ui, authRequired: true });
+      return sendJson(res, 200, {
+        ok: true,
+        token: enabled.token,
+        authRequired: true,
+        msg: '已生成并启用随机访问口令（本机免填，局域网设备请扫码配对）'
+      });
     }
 
     if (urlPath === '/api/status' && req.method === 'GET') {
@@ -1242,7 +1280,7 @@ function createDeskHubServer() {
 
     // 毫秒级 SSE 实时推送通道（支持媒体、新通知、配置更新秒级推送）
     if (urlPath === '/api/stream' && req.method === 'GET') {
-      if (expectedTok && !isRequestAuthorized(req, parsedUrl, expectedTok)) {
+      if (expectedTok && !isReqAuthorizedForHub(req, parsedUrl, remoteIp, expectedTok)) {
         return sendJson(res, 401, { ok: false, authError: true, msg: '访问口令无效' });
       }
       res.writeHead(200, {
@@ -1284,7 +1322,7 @@ function createDeskHubServer() {
       return sendJson(res, 200, { ok: true, ui: appConfig.ui, authRequired: !!expectedTok });
     }
     if (urlPath === '/api/config' && req.method === 'POST') {
-      if (!isRequestAuthorized(req, parsedUrl, expectedTok)) {
+      if (!isReqAuthorizedForHub(req, parsedUrl, remoteIp, expectedTok)) {
         return sendJson(res, 401, { ok: false, authError: true, msg: '访问口令无效，请在设置中填写 DESK_HUB_TOKEN' });
       }
       const body = await readJsonBody(req);
@@ -1293,7 +1331,7 @@ function createDeskHubServer() {
       }
       const candidateUi = normalizeUiConfig({ ...appConfig.ui, ...(body.ui || body) });
       const guarded = guardCustomActionsWrite(candidateUi.customActions, appConfig.ui.customActions, {
-        isLoopback: isLoopbackIP(remoteIp),
+        isLoopback: isSafeLoopbackBypass(req, remoteIp),
         tokenConfigured: !!expectedTok
       });
       candidateUi.customActions = guarded.actions;
@@ -1314,7 +1352,7 @@ function createDeskHubServer() {
       (urlPath === '/api/notify') ||
       (urlPath === '/api/clipboard') ||
       (urlPath === '/api/memory');
-    if (isProtectedApi && !isRequestAuthorized(req, parsedUrl, expectedTok)) {
+    if (isProtectedApi && !isReqAuthorizedForHub(req, parsedUrl, remoteIp, expectedTok)) {
       return sendJson(res, 401, { ok: false, authError: true, msg: '访问口令无效，请在设置中填写 DESK_HUB_TOKEN' });
     }
 
@@ -1406,7 +1444,7 @@ function createDeskHubServer() {
     }
 
     if (urlPath === '/api/extensions' && req.method === 'POST') {
-      if (!isRequestAuthorized(req, parsedUrl, expectedTok)) {
+      if (!isReqAuthorizedForHub(req, parsedUrl, remoteIp, expectedTok)) {
         return sendJson(res, 401, { ok: false, authError: true, msg: '访问口令无效，请在设置中填写 DESK_HUB_TOKEN' });
       }
       const body = await readJsonBody(req);
@@ -1547,7 +1585,8 @@ function startBackgroundSamplers() {
 if (require.main === module) {
   startBackgroundSamplers();
   server.listen(PORT, '0.0.0.0', () => {
-    const tok = getAuthToken();
+    const authSt = authTokenManager.resolveState();
+    const tok = authSt.token;
     const urls = getNetworkUrls({ embedToken: tok });
     const primary = urls[0] ? urls[0].url : `http://127.0.0.1:${PORT}/`;
     const qrTarget = tok ? buildPairingUrl(primary, tok) : primary;
@@ -1562,7 +1601,10 @@ if (require.main === module) {
     }
     console.log(`   扫码直连 : http://127.0.0.1:${PORT}/qr`);
     console.log(`   在线演示 : http://127.0.0.1:${PORT}/?demo=1`);
-    if (tok) console.log(`   口令保护 : 已启用 (终端与本机 /qr 二维码已自动内嵌配对口令)`);
+    if (tok) {
+      const srcNote = authSt.source === 'env' ? '环境变量' : (initialAuthState.generated ? '首次自动生成 -> data/auth-token' : 'data/auth-token');
+      console.log(`   口令保护 : 已启用 (${srcNote}，本机免填，局域网扫码自动配对)`);
+    }
     console.log(`  ----------------------------------------------------`);
     if (urls.length) {
       try {
@@ -1577,6 +1619,7 @@ if (require.main === module) {
 module.exports = {
   APP_VERSION,
   createDeskHubServer,
+  authTokenManager,
   state,
   hostPlatform
 };
