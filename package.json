@@ -5,8 +5,9 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
+    "wake-guard": "node wake-guard.js",
     "test": "node --test test/*.test.js",
-    "check": "node --check server.js && node --check qr.js && node --check src/security.js && node --check src/config-schema.js && node --check src/otp.js && node --check src/weather.js && node --check src/widgets.js && node --check src/platform.js && node --check src/health-bridge.js && node --check public/app.js",
+    "check": "node --check server.js && node --check wake-guard.js && node --check qr.js && node --check src/security.js && node --check src/config-schema.js && node --check src/otp.js && node --check src/weather.js && node --check src/widgets.js && node --check src/platform.js && node --check src/health-bridge.js && node --check public/app.js",
     "tray": "wscript.exe start-tray.vbs",
     "stop": "powershell -NoProfile -ExecutionPolicy Bypass -File stop-desk-hub.ps1",
     "firewall": "powershell -NoProfile -ExecutionPolicy Bypass -File allow-firewall.ps1",

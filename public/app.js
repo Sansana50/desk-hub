@@ -2613,7 +2613,7 @@ function setImmersive(on, silent) {
   $('btnImmersive').classList.toggle('active', immersiveMode);
   if (!silent) {
     showToast(immersiveMode
-      ? (activeLang === 'en' ? '🎵 Immersive Music Stage' : '🎵 已切入听歌沉浸舞台')
+      ? (activeLang === 'en' ? '🎵 Pure Player · Swipe down, Esc, or top-right to exit' : '🎵 纯沉浸播放器 · 下滑 / Esc / 右上角返回')
       : (activeLang === 'en' ? '🕒 Clock Dashboard' : '🕒 已切回极简居中时钟'));
   }
 }
@@ -2980,13 +2980,21 @@ function triggerDemoNotification() {
     const dy = t1.clientY - ty0;
     const mode = gestureMode;
     tx0 = null; gestureMode = '';
+    if (mode === 'music-swipe') {
+      if (dy > 84 && Math.abs(dx) < 56) {
+        setImmersive(false, false);
+        return;
+      }
+      if (Math.abs(dy) <= 56 && Math.abs(dx) > 64) {
+        doAction(dx < 0 ? 'media-next' : 'media-prev');
+      }
+      return;
+    }
     if (Math.abs(dy) > 56) return;
     if (mode === 'edge-open' && dx < -46) {
       openDrawer('notify');
     } else if (mode === 'drawer-close' && dx > 62) {
       closeDrawer();
-    } else if (mode === 'music-swipe' && Math.abs(dx) > 64) {
-      doAction(dx < 0 ? 'media-next' : 'media-prev');
     }
   }, { passive: true });
 
@@ -2999,6 +3007,7 @@ function triggerDemoNotification() {
       if (openM) { openM.classList.remove('open'); return; }
       if (drawerOpen) { closeDrawer(); return; }
       if (standbyActive) { exitStandby(); return; }
+      if (immersiveMode) { setImmersive(false, false); return; }
       return;
     }
     if (e.ctrlKey || e.metaKey || e.altKey) return;

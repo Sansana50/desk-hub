@@ -111,8 +111,9 @@ npm start
 |---|---|
 | `tray.bat` / `start-tray.vbs` | 启动服务并驻留 Windows 系统托盘 |
 | `start.bat` | 前台终端启动并打印终端二维码 |
-| `allow-firewall.bat` | 放行 Windows 防火墙私网入站（TCP 8899） |
-| `install-startup.bat` / `uninstall-startup.bat` | 安装 / 卸载 Windows 开机自启 |
+| `allow-firewall.bat` | 放行 Windows 防火墙私网入站（TCP 8899 与唤醒守卫 8898） |
+| `install-startup.bat` / `uninstall-startup.bat` | 安装 / 卸载 Windows 开机自启（含 `wake-guard.js` 服务唤醒守卫） |
+| `start-wake-guard.vbs` / `npm run wake-guard` | 轻量独立唤醒守卫（`:8898`），主机在线但主服务停机时供 `Desk Core` 隔空拉起 |
 | `restart-desk-hub.vbs` / `stop-desk-hub.bat` | 静默重启或停止后台服务 |
 
 ---
@@ -123,7 +124,7 @@ npm start
 |---|---|
 | **右边缘向左滑 / 抽屉内向右滑** | 打开 / 关闭通知与控台抽屉 |
 | **顶部通知横幅上滑** | 关闭横幅 |
-| **沉浸听歌舞台左右滑** | 切换上一曲 / 下一曲 |
+| **沉浸听歌舞台左右滑 / 下滑** | 切换上一曲·下一曲 / 退出纯沉浸播放器（`Esc` / `M` / 右上角微光退出键均可返回） |
 | **`Space` / `M` / `N` / `S` / `F` / `C` / `Esc`** | 播放暂停 / 沉浸音乐 / 夜间模式 / 屏保 / 全屏 / 切换表盘 / 关闭浮层 |
 
 ---
