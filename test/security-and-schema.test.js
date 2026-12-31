@@ -12,6 +12,7 @@ const {
   isAllowedIP,
   timingSafeTokenMatch,
   isRequestAuthorized,
+  buildPairingUrl,
   validateExternalHttpUrl,
   isSafeAppTarget,
   guardCustomActionsWrite,
@@ -70,6 +71,11 @@ test('常量时间 Token 鉴权：支持多请求头、Query 参数并抵御长�
   assert.equal(isRequestAuthorized({ headers: { authorization: 'Bearer s3cr3t' } }, uPlain, 's3cr3t'), true);
   assert.equal(isRequestAuthorized({ headers: {} }, uTok, 's3cr3t'), true);
   assert.equal(isRequestAuthorized({ headers: { 'x-deskhub-token': 'wrong' } }, uPlain, 's3cr3t'), false);
+
+  // 扫码配对 URL Fragment 嵌入与编码
+  assert.equal(buildPairingUrl('http://192.168.1.10:8899/', ''), 'http://192.168.1.10:8899/');
+  assert.equal(buildPairingUrl('http://192.168.1.10:8899/', 'a+b/c=1'), 'http://192.168.1.10:8899/#token=a%2Bb%2Fc%3D1');
+  assert.equal(buildPairingUrl('http://192.168.1.10:8899/#view=clock&token=old', 'newTok'), 'http://192.168.1.10:8899/#view=clock&token=newTok');
 });
 
 test('SSRF 与递归风暴防护：拦截元数据地址、非法协议与本机自递归接口', () => {

@@ -1,9 +1,9 @@
 <div align="center">
 
-# 🖥️ Desk Hub
+# Desk Hub
 
-**Zero-dependency cross-platform desk dashboard, wireless compute dock, mini Stream Deck & unified notification center**  
-Built for old tablets, OLED phones & secondary displays — Proportional Scaling · Benchmarked Low-Heat · `<5ms` Persistent Agent · QR Connect
+**Lightweight PC host agent for [Desk Core](https://github.com/Sansana50/desk-core) — also usable standalone as a zero-dependency desk display**  
+Built for old tablets and secondary screens · Telemetry, SMTC media & notification bridge · Benchmarked low-heat rendering · QR pairing
 
 [![Version](https://img.shields.io/badge/version-4.2.0-38bdf8?style=flat-square)](./CHANGELOG.md)
 [![Desk Hub CI](https://github.com/Sansana50/desk-hub/actions/workflows/ci.yml/badge.svg)](https://github.com/Sansana50/desk-hub/actions/workflows/ci.yml)
@@ -12,7 +12,7 @@ Built for old tablets, OLED phones & secondary displays — Proportional Scaling
 [![Platform](https://img.shields.io/badge/host-Windows%20%7C%20macOS%20%7C%20Linux-60a5fa?style=flat-square)](#quick-start)
 [![License: MIT](https://img.shields.io/badge/license-MIT-f5b942?style=flat-square)](./LICENSE)
 
-### [🚀 Try Interactive Live Demo (No Install Required)](https://sansana50.github.io/desk-hub/?demo=1)
+### [Interactive Live Demo (No Install Required)](https://sansana50.github.io/desk-hub/?demo=1)
 
 [简体中文](./README.md) · **English** · [Changelog](./CHANGELOG.md)
 
@@ -20,25 +20,36 @@ Built for old tablets, OLED phones & secondary displays — Proportional Scaling
 
 ---
 
-## 📸 Screenshots (v4.0 Borderless StandBy Edition)
+## Scope & Positioning
 
-| StandBy Minimalist Clock (16:10 Tablet) | 🎵 Full-Viewport Vinyl Immersive Stage |
+- **Primary role**: Runs on your PC as the lightweight host agent for **[Desk Core](https://github.com/Sansana50/desk-core)**, exposing hardware telemetry, Windows SMTC media artwork/controls, system notifications with OTP extraction, clipboard sync, and allowlisted app launching.
+- **Standalone use**: Can also be used on its own as a zero-npm-dependency browser dashboard for a spare tablet.
+- **Boundaries & distinctions**:
+  - `Desk Hub` is intentionally scoped down and feature-frozen on broad widget expansion. If you want a full-featured multi-platform widget deck (100+ widgets, visual drag-and-drop editor, AI coding quota/approval panels), check out mature projects such as `ersinkoc/phonebox` or `SuchByte/Macro-Deck`.
+  - If you want an old tablet to keep running **24/7 even when your PC is turned off** with on-device offline wake words and reminders, see **[Desk Core](https://github.com/Sansana50/desk-core)**.
+  - This is a pure Node.js + Web software agent, unrelated to the ESP32-S3 hardware project `zacharyinserra/deskhub`.
+
+---
+
+## Screenshots
+
+| StandBy Minimalist Clock (16:10 Tablet) | Full-Viewport Vinyl Music Stage (Zero CSS Blur) |
 | :---: | :---: |
 | ![Main Clock Dashboard](./docs/screenshots/main-clock.png) | ![Immersive Music Stage](./docs/screenshots/immersive-music.png) |
 
-| 🕰 3D Mechanical Split-Flap Clock | ⌚ Braun / StandBy Minimal Analog Split |
+| 3D Mechanical Split-Flap Clock | Minimal Analog Split |
 | :---: | :---: |
 | ![3D Mechanical Flip Clock](./docs/screenshots/face-flip.png) | ![Minimal Analog Split](./docs/screenshots/face-analog.png) |
 
-| Unified Notification Drawer (Highlight Card + 1-Tap OTP) | ⚙️ Settings Center (Faces, Themes, Macros & QR) |
+| Unified Notification Drawer (Highlight + 1-Tap OTP) | Settings Center (Faces, Themes, Macros & QR) |
 | :---: | :---: |
 | ![Notification Drawer](./docs/screenshots/notifications-drawer.png) | ![Settings Center](./docs/screenshots/settings-center.png) |
 
 <details>
-<summary>🎨 <b>Click to view OLED True Black / Warm Amber Flip Theme & Portrait Mobile Layout</b></summary>
+<summary><b>More themes (OLED True Black / Warm Amber Flip) & Portrait Layout</b></summary>
 <br/>
 
-| 🖤 OLED True Black (`#000` power-saving) | 🌅 Warm Amber Mechanical Flip |
+| OLED True Black (`#000`) | Warm Amber Mechanical Flip |
 | :---: | :---: |
 | ![OLED True Black](./docs/screenshots/theme-oled.png) | ![Warm Amber](./docs/screenshots/theme-amber.png) |
 
@@ -49,47 +60,45 @@ Built for old tablets, OLED phones & secondary displays — Proportional Scaling
 
 ---
 
-## 📊 Real-Device Low-Heat Benchmark (Snapdragon 660 · Xiaomi Mi Pad 4)
+## Real-Device Low-Heat Benchmark (Snapdragon 660 · Mi Pad 4)
 
-Unlike heavy web dashboards using full-screen `backdrop-filter` and continuous 60fps canvas animations that overheat old tablets, Desk Hub was empirically profiled on a 2018 Snapdragon 660 / Adreno 512 tablet with **zero `backdrop-filter` and zero CSS `filter: blur()`** (album ambient washes are baked once per track change on a `24×24` offscreen `<canvas>`, and all progress bars run purely on the GPU compositor via `transform: scaleX()`):
+To keep older tablets cool during always-on display, the frontend avoids `backdrop-filter` and CSS `filter: blur()` (album ambient tints are pre-baked once per track change on a `24×24` offscreen `<canvas>`), updates progress bars via `transform: scaleX()`, and suspends animations when drawers are closed. Measured on a 2018 Xiaomi Mi Pad 4 (Snapdragon 660 / Adreno 512, 1920×1200, Via Browser fullscreen):
 
-| Mode (Mi Pad 4 · 1920×1200 Always-On) | WebView + Compositor CPU | Actual FPS | Battery Temp | Notes |
+| Mode | WebView + Compositor CPU | Measured FPS | Battery Temp | Notes |
 |---|---:|---:|---:|---|
-| Before optimization (blurs + off-screen animations) | `169.8%` – `232.8%` | `17.3` – `27.1 FPS` | `43.0°C` | GPU pipeline saturated |
-| **Optimized (Default with Seconds)** | **`22.0%`** (**-87%**) | **`1.5 FPS`** | **`40.0°C`** | Cool, snappy always-on idle |
-| **Hide Seconds Mode (1 DOM paint/min)** | **Ultra-low** | **`~0.02 FPS`** | **Even cooler** | Ideal for 24/7 desk clock |
+| Before optimization (blurs + off-screen animations) | `169.8%` – `232.8%` | `17.3` – `27.1 FPS` | `43.0°C` | GPU saturated |
+| **Optimized (Default with Seconds)** | **`22.0%`** (**-87%**) | **`1.5 FPS`** | **`40.0°C`** | Cool steady idle |
+| **Hide Seconds Mode (1 paint/min)** | **Ultra-low** | **`~0.02 FPS`** | **Cooler** | Suited for 24/7 clock |
 
 ---
 
-## ✨ Highlights
+## Key Capabilities
 
-- **📐 True Proportional Scaling**: Root `rem` scaling (`960×600` landscape / `430×760` portrait baseline) adapts cleanly to any resolution and aspect ratio (7"–12" tablets, 4:3 iPads, 1080p/4K monitors, portrait phones) with crisp vector typography and per-device scale fine-tuning (`85%–122%`).
-- **🎨 Borderless Apple StandBy Aesthetics + 3 Clock Faces + 5 Zero-Overhead Themes**: Frameless floating obsidian canvas with **StandBy Minimal (bold/light editorial digits)**, **3D Mechanical Split-Flap**, and **Braun-inspired Analog Split** clock faces (tap clock or press `C` to cycle; `?face=flip` / `?face=analog` supported), paired with **Deep Ocean**, **OLED True Black (`#000`)**, **Warm Amber**, **Aurora Green**, and **Cyber Violet** CSS-variable themes. Includes **12/24-hour toggle**, **Hide Seconds ultra-low-power mode**, and optional **Chinese Lunar Calendar**.
-- **⚡ Custom Quick Macros + 📊 Live JSON Data Widgets**: Configure up to 6 Stream Deck buttons (Home Assistant webhooks, Windows shortcuts, safe PC URLs/apps, tablet links) and up to 4 **Custom JSON Widgets** fetched & cached server-side with dot-path extraction (`stargazers_count`, `data.items[0].temp`) — zero browser CORS issues.
-- **🎵 `<5ms` Persistent Host Agent + SSE Push + Cross-Platform**: On Windows, a single resident `host-agent.ps1` handles SMTC artwork and pre-compiled Win32 media/volume/clipboard RPC in `<5ms` paired with `GET /api/stream` SSE push; also runs natively on **macOS** and **Linux** hosts.
-- **🔔 Unified Notification Center + 1-Tap OTP Copy**: Reads Windows Toast notifications (Node `>= 22.5` built-in `node:sqlite`, graceful fallback on Node 18/20) + `/api/notify` webhook endpoint for SmsForwarder, MacroDroid, and AI agents.
-- **🧠 Smart Auto-Detection, Network I/O & Offline QR Connect**: Auto-discovers LAN & Tailscale URLs with a **zero-dependency terminal QR code** + `/qr` page + native **Windows System Tray (`tray.bat`)**; auto-scans all drives, supports NVIDIA + AMD/Intel fallback + real-time upload/download throughput (`netstat -e`), auto-hides uninstalled optional modules, and gracefully dims when host sleeps.
-- **👆 Native Touch Gestures, Keyboard Shortcuts & Bilingual UI**: Swipe left from right edge to open drawer, swipe right to close, swipe up to dismiss top banner, swipe left/right on Immersive Stage to skip tracks; `Space` / `M` / `N` / `S` / `F` / `Esc` shortcuts; auto-detected **English / 简体中文**.
+- **PC Telemetry & Media Bridge**: Collects CPU, RAM, drives, GPU, and network throughput. On Windows, a single resident `host-agent.ps1` pipe handles SMTC artwork, media keys, volume, and clipboard RPC instead of spawning PowerShell per request; basic host support is also available for macOS and Linux.
+- **Borderless Faces & Proportional Scaling**: Root `rem` scaling (`85%–122%` adjustable) with 3 clock faces (Minimal, 3D Split-Flap, Analog Split; tap clock or press `C`) and 5 CSS-variable themes including true `#000` OLED Black.
+- **Notification Inbox & OTP Copy**: Reads Windows Toast notifications on Node `>= 22.5` (`node:sqlite`, graceful fallback on older Node) and accepts `/api/notify` webhooks, extracting 4–8 digit verification codes for one-tap clipboard copy.
+- **Compact Macros & JSON Widgets**: Up to 6 control macros (webhooks, allowlisted host apps/URLs, tablet links) and 4 server-cached JSON metric tiles.
+- **QR Pairing with Embedded Token**: Built-in terminal QR code, `/qr` pairing page, and Windows tray app (`tray.bat`). When `DESK_HUB_TOKEN` is set, QR codes shown in the terminal or on localhost embed the token automatically for zero-typing pairing.
 
 ---
 
-## 🚀 Quick Start
+## Quick Start
 
-1. **Clone & Launch**
+1. **Clone & Start**
    ```powershell
    git clone https://github.com/Sansana50/desk-hub.git
    cd desk-hub
    npm start
    ```
-   *(Or double-click **`tray.bat`** to run silently with a Windows System Tray icon, or **`start.bat`** to see your LAN URLs & terminal QR code.)*
+   *(On Windows, double-click **`tray.bat`** for a system tray icon or **`start.bat`** for a foreground terminal with a QR code.)*
 
 2. **Allow Windows Firewall**: Double-click **`allow-firewall.bat`** (or run `npm run firewall`) to allow private LAN & Tailscale subnets on TCP port `8899`.
 
-3. **Pair Your Tablet**: Scan the QR code in the terminal or at `http://127.0.0.1:8899/qr`, tap `⛶` for fullscreen (or **Add to Home Screen** as a PWA).
+3. **Pair Your Tablet**: Scan the QR code in the terminal or at `http://127.0.0.1:8899/qr`.
 
 ---
 
-## 🔔 Webhook Push API (`/api/notify`)
+## Webhook Push API (`/api/notify`)
 
 Supports `POST JSON`, `POST application/x-www-form-urlencoded`, and `GET` query params (`source`/`app`/`from`, `title`/`subject`, `body`/`content`/`message`/`msg`/`text`).
 
@@ -102,28 +111,29 @@ curl -X POST http://127.0.0.1:8899/api/notify \
 
 ---
 
-## 🔐 Environment Variables & Security
+## Environment Variables & Security
 
 | Variable | Default | Description |
 |---|---|---|
 | `DESK_HUB_PORT` | `8899` | HTTP listening port |
-| `DESK_HUB_TOKEN` | *(empty)* | Optional token protecting all write endpoints, custom macros, clipboard APIs, and `/api/notify` (`X-DeskHub-Token` header). **Recommended on shared Wi-Fi.** |
+| `DESK_HUB_TOKEN` | *(empty)* | **Strongly recommended on shared Wi-Fi / campus LAN.** Protects all write APIs, macros, clipboard, `/api/memory`, `/api/stream`, and `/api/notify`. |
 
-Built-in IP allowlist permits only `localhost`, RFC1918 private LANs, and Tailscale `100.64.0.0/10`. Custom actions execute only saved allowlisted entries without shell interpolation.
+- **Token-embedded QR pairing**: When `DESK_HUB_TOKEN` is configured, QR codes rendered in the terminal, on `http://127.0.0.1:8899/qr` (localhost), or inside Settings on an already-authenticated device embed `#token=...` into the QR payload. Scanning automatically stores the token in `localStorage` and immediately strips it from the URL via `history.replaceState`. Unauthenticated LAN requests never receive embedded tokens.
+- **Network allowlist**: Only `localhost`, RFC1918 private networks, and Tailscale `100.64.0.0/10` are permitted. Do not expose directly to the public internet.
 
 ---
 
-## 📁 Project Structure
+## Project Structure
 
 ```text
 desk-hub/
 ├── server.js               # Zero-dependency Node.js backend (telemetry, SSE, alerts, widgets, QR)
-├── host-agent.ps1          # Persistent Windows SMTC & <5ms Win32 RPC daemon
-├── qr.js                   # Zero-dependency ISO/IEC 18004 QR Code encoder (terminal + SVG)
-├── tray.ps1 / tray.bat     # Native Windows System Tray resident app
-├── src/                    # Modular security, schema, OTP, proxy-safe weather, widgets & OS adapters
-├── public/                 # Zero-build frontend (supports GitHub Pages & standalone ?demo=1)
-├── test/                   # Built-in node:test unit & live HTTP integration test suite
+├── host-agent.ps1          # Persistent Windows SMTC & Win32 RPC daemon
+├── qr.js                   # Zero-dependency QR Code encoder (terminal + SVG)
+├── tray.ps1 / tray.bat     # Native Windows System Tray app
+├── src/                    # Security, config schema, OTP, weather, widgets & OS adapters
+├── public/                 # Zero-build frontend (supports standalone ?demo=1)
+├── test/                   # Built-in node:test unit & HTTP integration tests
 ├── .github/workflows/      # Node 20/22 CI & GitHub Pages Live Demo workflows
 └── data/                   # (gitignored) Local runtime data & config.json
 ```

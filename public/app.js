@@ -592,6 +592,47 @@ let uiCfg = {
 activeLang = resolveLang(uiCfg.lang);
 let lastUiCfgHash = '';
 let localAuthToken = localStorage.getItem('deskHub_token') || '';
+let pairedByQrToken = false;
+
+(function consumePairingTokenFromUrl() {
+  try {
+    let extracted = '';
+    const rawHash = String(location.hash || '').replace(/^#/, '');
+    if (rawHash) {
+      const hashParams = new URLSearchParams(rawHash);
+      if (hashParams.has('token')) {
+        extracted = String(hashParams.get('token') || '').trim();
+        hashParams.delete('token');
+        const nextHash = hashParams.toString();
+        const cleanUrl = location.pathname + location.search + (nextHash ? '#' + nextHash : '');
+        try { history.replaceState(null, '', cleanUrl); } catch (_) {}
+      }
+    }
+    if (!extracted && location.search) {
+      const qParams = new URLSearchParams(location.search);
+      if (qParams.has('token')) {
+        extracted = String(qParams.get('token') || '').trim();
+        qParams.delete('token');
+        const nextQs = qParams.toString();
+        const cleanUrl = location.pathname + (nextQs ? '?' + nextQs : '') + location.hash;
+        try { history.replaceState(null, '', cleanUrl); } catch (_) {}
+      }
+    }
+    if (extracted) {
+      localAuthToken = extracted;
+      localStorage.setItem('deskHub_token', extracted);
+      pairedByQrToken = true;
+    }
+  } catch (_) {}
+})();
+
+if (pairedByQrToken) {
+  setTimeout(() => {
+    try {
+      showToast(activeLang === 'en' ? '🔐 Paired via QR access token' : '🔐 已通过扫码自动完成口令配对');
+    } catch (_) {}
+  }, 500);
+}
 
 async function apiFetch(url, opts = {}) {
   const headers = Object.assign({}, opts.headers || {});
@@ -1330,17 +1371,23 @@ async function loadNetworkQr() {
     return;
   }
   try {
-    const res = await fetch('./api/network', { cache: 'no-store' });
+    const res = await apiFetch('./api/network');
     const d = await res.json();
     if (!d.ok || !d.urls || !d.urls.length) {
       grid.innerHTML = `<div class="qr-card"><div class="qr-url">http://127.0.0.1:${d.port || 8899}/</div></div>`;
       return;
     }
+    const tokBadge = d.tokenEmbedded
+      ? `<div class="qr-meta" style="color:var(--ok,#34d399)">${activeLang === 'en' ? '🔐 Pairing token embedded' : '🔐 已内嵌配对口令，扫码自动鉴权'}</div>`
+      : (d.authRequired
+        ? `<div class="qr-meta" style="color:var(--warn,#f59e0b)">${activeLang === 'en' ? '🔒 Open /qr on host for token-embedded QR' : '🔒 已启用口令保护，请在本机打开 /qr 扫码或先填入本设备口令'}</div>`
+        : '');
     grid.innerHTML = d.urls.slice(0, 3).map(u => `
       <div class="qr-card">
         <div class="qr-meta">${u.type === 'tailscale' ? 'Tailscale' : 'LAN'} · ${escHtml(u.iface)}</div>
         <div class="qr-svg-wrap">${u.qrSvg}</div>
         <div class="qr-url">${escHtml(u.url)}</div>
+        ${tokBadge}
       </div>
     `).join('');
   } catch (_) {

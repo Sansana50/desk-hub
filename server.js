@@ -22,6 +22,7 @@ const {
   isLoopbackIP,
   isAllowedIP,
   isRequestAuthorized,
+  buildPairingUrl,
   validateExternalHttpUrl,
   isSafeAppTarget,
   guardCustomActionsWrite,
@@ -724,7 +725,7 @@ async function sampleServices() {
 }
 
 // ==================== 局域网 / Tailscale 地址发现与扫码页 ====================
-function getNetworkUrls() {
+function getNetworkUrls({ embedToken = '' } = {}) {
   const ifaces = os.networkInterfaces();
   const lanList = [];
   const tsList = [];
@@ -758,15 +759,23 @@ function getNetworkUrls() {
 
   lanList.sort((a, b) => a.priority - b.priority || a.ip.localeCompare(b.ip));
   const combined = [...lanList, ...tsList];
+  const tok = String(embedToken || '').trim();
   return combined.map(item => {
+    const qrPayload = tok ? buildPairingUrl(item.url, tok) : item.url;
     let qrSvg = '';
-    try { qrSvg = qr.toSvg(item.url, { quiet: 3 }); } catch (_) {}
-    return { type: item.type, iface: item.iface, label: item.label, ip: item.ip, url: item.url, qrSvg };
+    try { qrSvg = qr.toSvg(qrPayload, { quiet: 3 }); } catch (_) {}
+    return { type: item.type, iface: item.iface, label: item.label, ip: item.ip, url: item.url, qrSvg, tokenEmbedded: !!tok };
   });
 }
 
-function renderQrConnectPage() {
-  const urls = getNetworkUrls();
+function renderQrConnectPage({ embedToken = '', authRequired = false } = {}) {
+  const tok = String(embedToken || '').trim();
+  const urls = getNetworkUrls({ embedToken: tok });
+  const tokenBanner = tok
+    ? `<div class="tip" style="border-color:rgba(52,211,153,.35);color:#a7f3d0">🔐 <b>已自动内嵌访问口令</b>：平板扫码打开后会自动完成口令配对并清除地址栏参数，无需手动输入。</div>`
+    : (authRequired
+      ? `<div class="tip" style="border-color:rgba(245,158,11,.35);color:#fde68a">🔒 <b>已启用口令保护</b>：为防止局域网未授权获取口令，请在本机打开 <code>http://127.0.0.1:${PORT}/qr</code> 扫码自动配对，或在平板设置中手动填写 <code>DESK_HUB_TOKEN</code>。</div>`
+      : '');
   const cards = urls.length ? urls.map(u => `
     <div class="card">
       <div class="badge ${u.type}">${u.type === 'tailscale' ? 'Tailscale 异地/内网' : '局域网 Wi-Fi / LAN'}</div>
@@ -797,6 +806,7 @@ function renderQrConnectPage() {
 </style></head><body>
   <h1>📱 Desk Hub · 扫码连接平板 / QR Connect</h1>
   <p class="sub">使用平板或手机相机扫码即可直接打开桌面中控台（请确保平板与本机在同一 Wi-Fi 或同一 Tailscale 网络，并已放行端口 <b>${PORT}</b>）。</p>
+  ${tokenBanner}
   <div class="grid">${cards}</div>
   <div class="tip">
     💡 <b>打不开页面？</b> 请右键以管理员身份运行项目目录中的 <code>allow-firewall.ps1</code>（或把 Windows 当前网络从「公用网络」改为「专用网络」）。<br/>
@@ -1205,17 +1215,21 @@ function createDeskHubServer() {
     }
 
     if (urlPath === '/api/network' && req.method === 'GET') {
-      const urls = getNetworkUrls();
+      const canEmbedTok = !!expectedTok && (isLoopbackIP(remoteIp) || isRequestAuthorized(req, parsedUrl, expectedTok));
+      const urls = getNetworkUrls({ embedToken: canEmbedTok ? expectedTok : '' });
       return sendJson(res, 200, {
         ok: true,
         port: PORT,
+        authRequired: !!expectedTok,
+        tokenEmbedded: canEmbedTok,
         primaryUrl: urls[0] ? urls[0].url : `http://127.0.0.1:${PORT}/`,
         urls
       });
     }
 
     if (urlPath === '/qr' && req.method === 'GET') {
-      const html = Buffer.from(renderQrConnectPage(), 'utf8');
+      const canEmbedTok = !!expectedTok && (isLoopbackIP(remoteIp) || isRequestAuthorized(req, parsedUrl, expectedTok));
+      const html = Buffer.from(renderQrConnectPage({ embedToken: canEmbedTok ? expectedTok : '', authRequired: !!expectedTok }), 'utf8');
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Length': html.length });
       res.end(html);
       return;
@@ -1533,8 +1547,10 @@ function startBackgroundSamplers() {
 if (require.main === module) {
   startBackgroundSamplers();
   server.listen(PORT, '0.0.0.0', () => {
-    const urls = getNetworkUrls();
+    const tok = getAuthToken();
+    const urls = getNetworkUrls({ embedToken: tok });
     const primary = urls[0] ? urls[0].url : `http://127.0.0.1:${PORT}/`;
+    const qrTarget = tok ? buildPairingUrl(primary, tok) : primary;
     console.log('');
     console.log(`  ====================================================`);
     console.log(`   🖥️  Desk Hub v${APP_VERSION} 已启动 (${process.platform})`);
@@ -1546,11 +1562,12 @@ if (require.main === module) {
     }
     console.log(`   扫码直连 : http://127.0.0.1:${PORT}/qr`);
     console.log(`   在线演示 : http://127.0.0.1:${PORT}/?demo=1`);
+    if (tok) console.log(`   口令保护 : 已启用 (终端与本机 /qr 二维码已自动内嵌配对口令)`);
     console.log(`  ----------------------------------------------------`);
     if (urls.length) {
       try {
         console.log(`   📱 平板或手机扫码打开 (${primary}):\n`);
-        console.log(qr.toTerminal(primary, { indent: '      ', quiet: 1 }));
+        console.log(qr.toTerminal(qrTarget, { indent: '      ', quiet: 1 }));
       } catch (_) {}
     }
     console.log('');

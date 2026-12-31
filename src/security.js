@@ -76,6 +76,21 @@ function isRequestAuthorized(req, parsedUrl, expectedToken) {
 }
 
 /**
+ * 构造扫码配对 URL：使用 URL Fragment (#token=...) 内嵌访问口令，避免口令出现在 HTTP 请求行、服务端日志或 Referer 中
+ */
+function buildPairingUrl(baseUrl, token) {
+  const raw = String(baseUrl || '').trim();
+  const tok = String(token || '').trim();
+  if (!raw || !tok) return raw;
+  const hashIdx = raw.indexOf('#');
+  const encoded = 'token=' + encodeURIComponent(tok);
+  if (hashIdx === -1) return raw + '#' + encoded;
+  const prefix = raw.slice(0, hashIdx);
+  const frag = raw.slice(hashIdx + 1).replace(/(?:^|&)token=[^&]*/g, '').replace(/^&+|&+$/g, '');
+  return prefix + '#' + (frag ? frag + '&' + encoded : encoded);
+}
+
+/**
  * 校验外部 Webhook / Widget URL，阻断非 HTTP(S) 协议、云元数据地址 (169.254.x.x) 与本服务自身端口递归调用
  */
 function validateExternalHttpUrl(rawUrl, { selfPort = 0, allowLocalhost = true } = {}) {
@@ -239,6 +254,7 @@ module.exports = {
   isAllowedIP,
   timingSafeTokenMatch,
   isRequestAuthorized,
+  buildPairingUrl,
   validateExternalHttpUrl,
   isSafeAppTarget,
   guardCustomActionsWrite,

@@ -89,12 +89,20 @@ test('Desk Hub HTTP Server 集成测试：健康检查、Token 鉴权、SSE 总�
   const base = `http://127.0.0.1:${port}`;
 
   try {
-    // 1. /api/health
+    // 1. /api/health 与本机扫码内嵌口令 (/api/network, /qr)
     const hRes = await fetch(`${base}/api/health`);
     assert.equal(hRes.status, 200);
     const hJson = await hRes.json();
     assert.equal(hJson.ok, true);
     assert.equal(hJson.version, APP_VERSION);
+
+    const netJson = await (await fetch(`${base}/api/network`)).json();
+    assert.equal(netJson.ok, true);
+    assert.equal(netJson.authRequired, true);
+    assert.equal(netJson.tokenEmbedded, true);
+    const qrHtml = await (await fetch(`${base}/qr`)).text();
+    assert.match(qrHtml, /已自动内嵌访问口令/);
+    assert.equal(qrHtml.includes('unit-test-hub-token'), false, '/qr HTML 文本不得明文泄露访问口令');
 
     // 2. 未携带口令写接口与 SSE 应返回 401
     const unauthNotify = await fetch(`${base}/api/notify`, {
