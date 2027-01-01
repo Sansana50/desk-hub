@@ -123,6 +123,7 @@ function createAuthTokenManager({
   const tokenFile = path.join(String(dataDir || '.'), 'auth-token');
   let lastKnownFileToken = '';
   let observedFileToken = false;
+  let initWriteFailed = false;
   let lastWarnAt = 0;
 
   function warnThrottled(msg, isError = false) {
@@ -195,10 +196,12 @@ function createAuthTokenManager({
       if (isTokenExplicitlyDisabled(raw)) {
         observedFileToken = false;
         lastKnownFileToken = '';
+        initWriteFailed = false;
         return { token: '', source: 'file-disabled', disabled: true, failClosed: false };
       }
       observedFileToken = true;
       lastKnownFileToken = raw;
+      initWriteFailed = false;
       return { token: raw, source: 'file', disabled: false, failClosed: false };
     } catch (err) {
       const errMsg = err && err.message ? err.message : String(err);
@@ -228,6 +231,15 @@ function createAuthTokenManager({
     if (envSt) return envSt;
     const fileSt = readFileState();
     if (fileSt) return fileSt;
+    if (initWriteFailed) {
+      return {
+        token: '',
+        source: 'file-error',
+        disabled: false,
+        failClosed: true,
+        warning: 'auth-token-init-write-failed'
+      };
+    }
     return { token: '', source: 'none', disabled: false, failClosed: false };
   }
 
@@ -244,42 +256,47 @@ function createAuthTokenManager({
       if (writeAuthTokenFileSync(tokenFile, tok)) {
         observedFileToken = true;
         lastKnownFileToken = tok;
+        initWriteFailed = false;
         return { token: tok, source: 'file', disabled: false, failClosed: false, generated: true, legacyUpgrade: false };
       }
+      // 全新安装写盘失败时必须进入 Fail-Closed，绝不静默降级为无认证裸奔
+      initWriteFailed = true;
+      warnThrottled(`[DeskSecurity] 全新安装生成初始口令写入失败 (${tokenFile})，已进入 Fail-Closed 保护模式`, true);
+      return {
+        token: '',
+        source: 'file-error',
+        disabled: false,
+        failClosed: true,
+        generated: false,
+        legacyUpgrade: false,
+        warning: 'auth-token-init-write-failed'
+      };
     }
     return { token: '', source: 'none', disabled: false, failClosed: false, generated: false, legacyUpgrade: !fresh };
   }
 
-  let enablingLock = false;
   function enableGeneratedToken({ rotate = false } = {}) {
-    if (enablingLock) {
-      return { ok: false, busy: true, msg: '正在生成访问口令，请稍候重试' };
+    const envSt = readEnvState();
+    if (envSt && envSt.token) {
+      return { ok: false, msg: `当前已通过环境变量 ${envSt.envKey} 固定配置访问口令` };
     }
-    enablingLock = true;
-    try {
-      const envSt = readEnvState();
-      if (envSt && envSt.token) {
-        return { ok: false, msg: `当前已通过环境变量 ${envSt.envKey} 固定配置访问口令` };
-      }
-      if (envSt && envSt.disabled) {
-        return { ok: false, msg: `当前环境变量 ${envSt.envKey} 已显式关闭口令保护，请移除后再启用` };
-      }
-      if (!rotate) {
-        const curFile = readFileState();
-        if (curFile && curFile.source === 'file' && curFile.token) {
-          return { ok: true, token: curFile.token, source: 'file', alreadyEnabled: true };
-        }
-      }
-      const tok = generateRandomAuthToken();
-      if (!writeAuthTokenFileSync(tokenFile, tok)) {
-        return { ok: false, msg: '写入 data/auth-token 失败，请检查目录写权限' };
-      }
-      observedFileToken = true;
-      lastKnownFileToken = tok;
-      return { ok: true, token: tok, source: 'file' };
-    } finally {
-      enablingLock = false;
+    if (envSt && envSt.disabled) {
+      return { ok: false, msg: `当前环境变量 ${envSt.envKey} 已显式关闭口令保护，请移除后再启用` };
     }
+    if (!rotate) {
+      const curFile = readFileState();
+      if (curFile && curFile.source === 'file' && curFile.token) {
+        return { ok: true, token: curFile.token, source: 'file', alreadyEnabled: true };
+      }
+    }
+    const tok = generateRandomAuthToken();
+    if (!writeAuthTokenFileSync(tokenFile, tok)) {
+      return { ok: false, msg: '写入 data/auth-token 失败，请检查目录权限并确认该路径不是同名目录' };
+    }
+    observedFileToken = true;
+    lastKnownFileToken = tok;
+    initWriteFailed = false;
+    return { ok: true, token: tok, source: 'file' };
   }
 
   return {

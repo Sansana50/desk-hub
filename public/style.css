@@ -293,6 +293,10 @@ body.host-offline .offline-pill { display: inline-flex; }
   background: var(--red);
   box-shadow: 0 0 0.5625rem rgba(248, 113, 113, 0.85);
 }
+.brand-dot.auth-locked {
+  background: var(--amber);
+  box-shadow: 0 0 0.5625rem rgba(251, 191, 36, 0.85);
+}
 
 .demo-pill {
   display: none;

@@ -303,6 +303,32 @@ test('Desk Hub HTTP Server 默认模式：本机合法回环免密放行、恶�
     const enabledJson = await localEnable.json();
     assert.equal(enabledJson.ok, true);
     assert.equal(enabledJson.token.length, 24);
+
+    // 5c) rotate: true 权限回归：即使携带有效口令，非安全回环（跨站 Origin / 远程）严禁轮换全局口令 (403)
+    const evilRotate = await fetch(`${base}/api/auth/enable`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-DeskHub-Token': enabledJson.token,
+        Origin: 'https://evil.example'
+      },
+      body: JSON.stringify({ rotate: true })
+    });
+    assert.equal(evilRotate.status, 403);
+
+    // 本机合法回环携带当前有效口令允许轮换并产出全新 24 位口令
+    const okRotate = await fetch(`${base}/api/auth/enable`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-DeskHub-Token': enabledJson.token
+      },
+      body: JSON.stringify({ rotate: true })
+    });
+    assert.equal(okRotate.status, 200);
+    const rotJson = await okRotate.json();
+    assert.equal(rotJson.rotated, true);
+    assert.notEqual(rotJson.token, enabledJson.token);
   } finally {
     if (prevTok === undefined) delete process.env.DESK_HUB_TOKEN;
     else process.env.DESK_HUB_TOKEN = prevTok;

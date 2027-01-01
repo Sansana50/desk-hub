@@ -83,6 +83,8 @@ test('wake-guard protects against spawn storms (cooldown & circuit breaker), per
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'desk-hub-wake-circuit-'));
   const token = 'wake_circuit_token_987654';
   fs.writeFileSync(path.join(tmpDir, 'auth-token'), token + '\n', 'utf8');
+  const prevReqLoop = process.env.DESK_REQUIRE_LOOPBACK_TOKEN;
+  process.env.DESK_REQUIRE_LOOPBACK_TOKEN = '1';
 
   let fakeNow = 100000;
   let hubUp = false;
@@ -112,7 +114,13 @@ test('wake-guard protects against spawn storms (cooldown & circuit breaker), per
   const hdr = { 'X-DeskHub-Token': token };
 
   try {
-    // 1) 第 1 次启动超时 -> 503，spawnCount=1
+    // 0) 鉴权优先于限流：连续发送超过 rateLimitMax 次的未认证请求（均 401）绝不得消耗合法唤醒限流额度
+    for (let i = 0; i < 8; i++) {
+      const bad = await fetch(`${base}/api/wake-service`, { method: 'POST', headers: { 'X-DeskHub-Token': 'wrong-token' } });
+      assert.equal(bad.status, 401);
+    }
+
+    // 1) 第 1 次启动超时 -> 503，spawnCount=1（未受前面 8 次未认证请求影响）
     const f1 = await fetch(`${base}/api/wake-service`, { method: 'POST', headers: hdr });
     assert.equal(f1.status, 503);
     assert.equal(spawnCount, 1);
@@ -153,6 +161,8 @@ test('wake-guard protects against spawn storms (cooldown & circuit breaker), per
     assert.equal(rlBody.rateLimited, true);
   } finally {
     await new Promise((resolve) => srv.close(resolve));
+    if (prevReqLoop === undefined) delete process.env.DESK_REQUIRE_LOOPBACK_TOKEN;
+    else process.env.DESK_REQUIRE_LOOPBACK_TOKEN = prevReqLoop;
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 

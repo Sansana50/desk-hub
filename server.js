@@ -1273,17 +1273,30 @@ function createDeskHubServer() {
     }
 
     if (urlPath === '/api/auth/enable' && req.method === 'POST') {
-      // 若已存在有效口令则要求正常认证；若尚未配置口令（或文件损坏待恢复），允许本机合法回环初始化（修复严格回环 403 死锁）
-      const allowed = (expectedTok && !authSt.failClosed)
-        ? isReqAuthorizedForHub(req, parsedUrl, remoteIp, expectedTok, authSt)
-        : isSafeLoopbackBypass(req, remoteIp);
-      if (!allowed) {
-        return sendJson(res, 403, { ok: false, authError: true, msg: '仅允许本机安全请求或已认证设备启用访问口令' });
-      }
       const body = await readJsonBody(req, 4096);
-      const enabled = authTokenManager.enableGeneratedToken({ rotate: !!(body && body.rotate) });
+      const wantsRotate = !!(body && body.rotate);
+      const safeLocal = isSafeLoopbackBypass(req, remoteIp);
+      // 轮换全局口令 (rotate: true) 严格限定仅本机安全回环可操作（已有口令时同时需通过常规认证，防止远程配对设备踢掉全网设备）
+      let allowed = false;
+      if (wantsRotate) {
+        allowed = safeLocal && (!(expectedTok && !authSt.failClosed) || isReqAuthorizedForHub(req, parsedUrl, remoteIp, expectedTok, authSt));
+      } else {
+        allowed = (expectedTok && !authSt.failClosed)
+          ? isReqAuthorizedForHub(req, parsedUrl, remoteIp, expectedTok, authSt)
+          : safeLocal;
+      }
+      if (!allowed) {
+        return sendJson(res, 403, {
+          ok: false,
+          authError: true,
+          msg: wantsRotate
+            ? '出于安全考虑，仅允许本机安全请求轮换全局访问口令'
+            : '仅允许本机安全请求或已认证设备启用访问口令'
+        });
+      }
+      const enabled = authTokenManager.enableGeneratedToken({ rotate: wantsRotate });
       if (!enabled.ok) {
-        return sendJson(res, enabled.busy ? 409 : 400, { ok: false, msg: enabled.msg });
+        return sendJson(res, 400, { ok: false, msg: enabled.msg });
       }
       state.authRequired = true;
       broadcastSse('config', { uiConfig: appConfig.ui, authRequired: true });
@@ -1292,7 +1305,10 @@ function createDeskHubServer() {
         token: enabled.token,
         authRequired: true,
         alreadyEnabled: !!enabled.alreadyEnabled,
-        msg: '已生成并启用随机访问口令（本机免填，局域网设备请扫码配对）'
+        rotated: wantsRotate,
+        msg: wantsRotate
+          ? '已轮换全局访问口令（局域网设备需重新扫码配对）'
+          : '已生成并启用随机访问口令（本机免填，局域网设备请扫码配对）'
       });
     }
 
@@ -1331,7 +1347,8 @@ function createDeskHubServer() {
     // 毫秒级 SSE 实时推送通道（含上限控制与完整异常清理，防句柄与定时器泄露）
     if (urlPath === '/api/stream' && req.method === 'GET') {
       if (sseClients.size >= MAX_SSE_CLIENTS) {
-        return sendJson(res, 503, { ok: false, msg: '实时推送通道连接数已达上限' });
+        res.setHeader('Retry-After', '5');
+        return sendJson(res, 503, { ok: false, msg: '实时推送通道连接数已达上限，请稍后重试' });
       }
       res.writeHead(200, {
         'Content-Type': 'text/event-stream; charset=utf-8',

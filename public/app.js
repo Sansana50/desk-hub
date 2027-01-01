@@ -637,12 +637,80 @@ if (pairedByQrToken) {
 }
 
 let lastAuthToastAt = 0;
+let lastFailClosedToastAt = 0;
+let authTokenRevision = 0;
+const coverBlobState = { key: '', objectUrl: '', inFlightKey: '', callbacks: [] };
 
-function withAuthTokenQuery(url) {
-  if (!url || !localAuthToken) return url;
-  if (/^data:|^blob:/i.test(url)) return url;
-  const sep = url.includes('?') ? '&' : '?';
-  return url + sep + 'token=' + encodeURIComponent(localAuthToken);
+function revokeCoverBlob() {
+  if (coverBlobState.objectUrl) {
+    try { URL.revokeObjectURL(coverBlobState.objectUrl); } catch (_) {}
+  }
+  coverBlobState.key = '';
+  coverBlobState.objectUrl = '';
+  coverBlobState.inFlightKey = '';
+  coverBlobState.callbacks = [];
+}
+
+/**
+ * 通过带 X-DeskHub-Token 请求头的 apiFetch 拉取专辑封面并转为同源 Blob URL，
+ * 避免将长期持久化口令拼入 <img> URL Query 或 CSS background-image。
+ */
+function resolveMediaCoverUrl(m, onReady) {
+  if (!m) return onReady('', '');
+  if (m.coverDataUrl) {
+    const key = 'data:' + (m.coverVer != null ? m.coverVer : m.coverDataUrl.length);
+    return onReady(m.coverDataUrl, key);
+  }
+  if (!m.hasCover || !m.coverVer) return onReady('', '');
+  const key = `${m.coverVer}|${authTokenRevision}`;
+  if (coverBlobState.key === key && coverBlobState.objectUrl) {
+    return onReady(coverBlobState.objectUrl, key);
+  }
+  if (coverBlobState.inFlightKey === key) {
+    coverBlobState.callbacks.push(onReady);
+    return;
+  }
+  coverBlobState.inFlightKey = key;
+  coverBlobState.callbacks = [onReady];
+  const reqVer = m.coverVer;
+  apiFetch('./api/media/cover?v=' + encodeURIComponent(reqVer))
+    .then(res => (res && res.ok ? res.blob() : null))
+    .then(blob => {
+      if (coverBlobState.inFlightKey !== key) return;
+      const cbs = coverBlobState.callbacks.slice();
+      coverBlobState.inFlightKey = '';
+      coverBlobState.callbacks = [];
+      if (!blob) {
+        cbs.forEach(fn => { try { fn('', key); } catch (_) {} });
+        return;
+      }
+      const nextObjUrl = URL.createObjectURL(blob);
+      const prevObjUrl = coverBlobState.objectUrl;
+      coverBlobState.key = key;
+      coverBlobState.objectUrl = nextObjUrl;
+      if (prevObjUrl && prevObjUrl !== nextObjUrl) {
+        try { URL.revokeObjectURL(prevObjUrl); } catch (_) {}
+      }
+      cbs.forEach(fn => { try { fn(nextObjUrl, key); } catch (_) {} });
+    })
+    .catch(() => {
+      if (coverBlobState.inFlightKey !== key) return;
+      const cbs = coverBlobState.callbacks.slice();
+      coverBlobState.inFlightKey = '';
+      coverBlobState.callbacks = [];
+      cbs.forEach(fn => { try { fn('', key); } catch (_) {} });
+    });
+}
+
+function handleAuthTokenUpdated() {
+  authTokenRevision += 1;
+  loadedCoverVer = -1;
+  revokeCoverBlob();
+  if (typeof startHubSse === 'function') startHubSse();
+  if (typeof window.onAuthTokenChanged === 'function') window.onAuthTokenChanged(localAuthToken);
+  if (typeof pollStatus === 'function') pollStatus();
+  if (typeof loadNote === 'function') loadNote();
+  if (typeof fetchNotifications === 'function') fetchNotifications();
 }
 
 async function apiFetch(url, opts = {}) {
@@ -653,7 +721,7 @@ async function apiFetch(url, opts = {}) {
     const now = Date.now();
     if (now - lastAuthToastAt > 15000) {
       lastAuthToastAt = now;
-      showToast(activeLang === 'en' ? '🔐 Access token required. Scan QR or set token in Settings.' : '🔐 需要访问口令，请扫码配对或在「⚙️ 设置 → 通知安全」填写口令');
+      showToast(activeLang === 'en' ? '🔐 Online · Access token required. Scan QR or set token in Settings.' : '🔐 服务在线但需口令配对，请扫码或在「⚙️ 设置 → 通知安全」填写口令');
     }
   }
   return res;
@@ -1362,8 +1430,7 @@ async function saveServerUiConfig() {
 function saveLocalToken() {
   localAuthToken = ($('cfgAuthToken').value || '').trim();
   localStorage.setItem('deskHub_token', localAuthToken);
-  if (typeof startHubSse === 'function') startHubSse();
-  if (typeof window.onAuthTokenChanged === 'function') window.onAuthTokenChanged(localAuthToken);
+  handleAuthTokenUpdated();
   showToast(localAuthToken
     ? (activeLang === 'en' ? '🔐 Token saved on this device' : '🔐 访问口令已保存至本设备')
     : (activeLang === 'en' ? 'Token cleared' : '已清空本地访问口令'));
@@ -1373,8 +1440,7 @@ function clearLocalToken() {
   localAuthToken = '';
   localStorage.removeItem('deskHub_token');
   if ($('cfgAuthToken')) $('cfgAuthToken').value = '';
-  if (typeof startHubSse === 'function') startHubSse();
-  if (typeof window.onAuthTokenChanged === 'function') window.onAuthTokenChanged('');
+  handleAuthTokenUpdated();
   showToast(activeLang === 'en' ? 'Token cleared' : '已清空本地访问口令');
 }
 
@@ -1394,8 +1460,7 @@ async function enableAutoAuthToken() {
       localAuthToken = d.token;
       localStorage.setItem('deskHub_token', d.token);
       if ($('cfgAuthToken')) $('cfgAuthToken').value = d.token;
-      if (typeof startHubSse === 'function') startHubSse();
-      if (typeof window.onAuthTokenChanged === 'function') window.onAuthTokenChanged(d.token);
+      handleAuthTokenUpdated();
     }
     if ($('authStatusDesc')) $('authStatusDesc').textContent = t('authOn');
     if ($('btnEnableAutoToken')) $('btnEnableAutoToken').style.display = 'none';
@@ -1755,8 +1820,12 @@ function updateStandbyPill() {
       imgEl.src = lastMedia.coverDataUrl;
       imgEl.classList.add('show');
     } else if (lastMedia.hasCover && lastMedia.coverVer) {
-      imgEl.src = withAuthTokenQuery('./api/media/cover?v=' + lastMedia.coverVer);
-      imgEl.classList.add('show');
+      const wantVer = lastMedia.coverVer;
+      resolveMediaCoverUrl(lastMedia, (blobUrl) => {
+        if (!blobUrl || !lastMedia || lastMedia.coverVer !== wantVer) return;
+        imgEl.src = blobUrl;
+        imgEl.classList.add('show');
+      });
     }
     const who = lastMedia.artist ? ` · ${lastMedia.artist}` : '';
     txtEl.textContent = `♪ ${lastMedia.title}${who}`;
@@ -1913,34 +1982,47 @@ function renderMedia(m) {
   $('hmArtist').textContent = m.artist || t('unknownArtist');
   $('hmAlbum').textContent = m.album ? (t('albumDot') + m.album) : '';
 
-  const coverUrl = m.coverDataUrl || (m.hasCover && m.coverVer ? withAuthTokenQuery('./api/media/cover?v=' + m.coverVer) : '');
-  if (coverUrl) {
-    const key = m.coverVer != null ? m.coverVer : coverUrl;
-    if (key !== loadedCoverVer) {
-      loadedCoverVer = key;
-      $('npCoverImg').src = coverUrl;
-      $('detMediaCover').src = coverUrl;
-      $('hmCoverImg').src = coverUrl;
-      if ($('hmVinylLabel')) $('hmVinylLabel').style.backgroundImage = `url("${coverUrl}")`;
-      const reqKey = key;
-      buildAmbientCoverWash(coverUrl, (ambientUrl) => {
+  const hasMediaCover = !!(m.coverDataUrl || (m.hasCover && m.coverVer));
+  if (hasMediaCover) {
+    const wantKey = m.coverDataUrl
+      ? ('data:' + (m.coverVer != null ? m.coverVer : m.coverDataUrl.length))
+      : `${m.coverVer}|${authTokenRevision}`;
+    if (wantKey !== loadedCoverVer) {
+      loadedCoverVer = wantKey;
+      const reqKey = wantKey;
+      resolveMediaCoverUrl(m, (resolvedUrl) => {
         if (reqKey !== loadedCoverVer) return;
-        if (ambientUrl) {
-          const cssBg = `url("${ambientUrl}")`;
-          $('npAmbient').style.backgroundImage = cssBg;
-          $('hmBg').style.backgroundImage = cssBg;
-          $('npAmbient').classList.add('show');
-          $('hmBg').classList.add('show');
-        } else {
+        if (!resolvedUrl) {
+          ['npCoverImg', 'detMediaCover', 'hmCoverImg'].forEach(id => $(id).classList.remove('show'));
+          ['npCoverPh', 'detMediaPh', 'hmCoverPh'].forEach(id => $(id).style.display = '');
           $('npAmbient').classList.remove('show');
           $('hmBg').classList.remove('show');
+          return;
         }
+        $('npCoverImg').src = resolvedUrl;
+        $('detMediaCover').src = resolvedUrl;
+        $('hmCoverImg').src = resolvedUrl;
+        if ($('hmVinylLabel')) $('hmVinylLabel').style.backgroundImage = `url("${resolvedUrl}")`;
+        ['npCoverImg', 'detMediaCover', 'hmCoverImg'].forEach(id => $(id).classList.add('show'));
+        ['npCoverPh', 'detMediaPh', 'hmCoverPh'].forEach(id => $(id).style.display = 'none');
+        buildAmbientCoverWash(resolvedUrl, (ambientUrl) => {
+          if (reqKey !== loadedCoverVer) return;
+          if (ambientUrl) {
+            const cssBg = `url("${ambientUrl}")`;
+            $('npAmbient').style.backgroundImage = cssBg;
+            $('hmBg').style.backgroundImage = cssBg;
+            $('npAmbient').classList.add('show');
+            $('hmBg').classList.add('show');
+          } else {
+            $('npAmbient').classList.remove('show');
+            $('hmBg').classList.remove('show');
+          }
+        });
       });
     }
-    ['npCoverImg', 'detMediaCover', 'hmCoverImg'].forEach(id => $(id).classList.add('show'));
-    ['npCoverPh', 'detMediaPh', 'hmCoverPh'].forEach(id => $(id).style.display = 'none');
   } else {
     loadedCoverVer = -1;
+    revokeCoverBlob();
     ['npCoverImg', 'detMediaCover', 'hmCoverImg'].forEach(id => $(id).classList.remove('show'));
     ['npCoverPh', 'detMediaPh', 'hmCoverPh'].forEach(id => $(id).style.display = '');
     $('npAmbient').classList.remove('show');
@@ -2279,12 +2361,35 @@ async function pollStatus() {
   try {
     const res = await apiFetch('./api/status');
     if (res.status === 401) {
-      $('connDot').classList.add('offline');
+      // 诚实状态：服务在线，仅等待配对口令，绝不谎报为“主机离线”
+      consecutivePollFails = 0;
+      $('connDot').classList.remove('offline');
+      $('connDot').classList.add('auth-locked');
+      $('connDot').title = activeLang === 'en' ? 'Online · Token pairing required' : '服务在线 · 需扫码配对或填写访问口令';
       document.body.classList.remove('host-offline');
       return;
     }
+    if (res.status === 503) {
+      let errBody = null;
+      try { errBody = await res.json(); } catch (_) {}
+      if (errBody && errBody.failClosed) {
+        consecutivePollFails = 0;
+        $('connDot').classList.remove('offline');
+        $('connDot').classList.add('auth-locked');
+        $('connDot').title = activeLang === 'en' ? 'Auth token file error (Fail-Closed)' : '口令文件异常，服务已保护性熔断';
+        document.body.classList.remove('host-offline');
+        const now = Date.now();
+        if (now - lastFailClosedToastAt > 20000) {
+          lastFailClosedToastAt = now;
+          showToast(errBody.msg || (activeLang === 'en' ? '⚠️ Auth token file unreadable (Fail-Closed)' : '⚠️ 口令文件异常不可读，服务已进入保护模式，请检查 data/auth-token'));
+        }
+        return;
+      }
+    }
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const d = await res.json();
+    $('connDot').classList.remove('auth-locked', 'offline');
+    $('connDot').title = '';
     // 仅当服务端在运行期间发生了真实版本升级时才平滑刷新一次，消除静态常量不一致造成的首屏二次刷新
     if (d.appVersion) {
       if (loadedServerVersion === null) {

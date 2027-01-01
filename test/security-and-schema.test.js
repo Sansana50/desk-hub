@@ -225,6 +225,29 @@ test('杜绝 Silent Fail-Open：口令文件损坏/变空时 Fail-Closed，运�
   } finally {
     fs.rmSync(runtimeDir, { recursive: true, force: true });
   }
+
+  // 4) 全新安装首次生成口令写盘失败（例如 dataDir 被非目录文件占坑）：必须持续 Fail-Closed，绝不静默裸奔
+  const blockerRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'deskhub-initfail-'));
+  try {
+    const blockerFile = path.join(blockerRoot, 'not-a-dir');
+    fs.writeFileSync(blockerFile, 'block', 'utf8');
+    const mgr = createAuthTokenManager({
+      dataDir: blockerFile,
+      configFile: path.join(blockerFile, 'config.json'),
+      envKeys: ['DESK_HUB_TOKEN'],
+      envObj: {},
+      logger: silentLogger
+    });
+    const initRes = mgr.init({ isFreshInstall: true });
+    assert.equal(initRes.generated, false);
+    assert.equal(initRes.source, 'file-error');
+    assert.equal(initRes.failClosed, true);
+    const later = mgr.resolveState();
+    assert.equal(later.failClosed, true);
+    assert.equal(isRequestAuthorized({ headers: {} }, u, later.token, { failClosed: later.failClosed }), false);
+  } finally {
+    fs.rmSync(blockerRoot, { recursive: true, force: true });
+  }
 });
 
 test('createRateLimiter 与 createConcurrencyLimiter 滑动窗口限流与并发槽幂等释放', () => {

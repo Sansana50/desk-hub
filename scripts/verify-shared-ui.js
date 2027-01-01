@@ -31,6 +31,9 @@ const HUB_OPTIONAL_CROSS_SHELL_IDS = new Set([
   'modalCore'
 ]);
 
+const HTML_ID_ATTR_RE = /(?:^|[\s<])id="([^"]+)"/g;
+const JS_DOM_ID_REF_RE = /(?<![A-Za-z0-9_$.])(?:\$|el|document\.getElementById)\s*\(\s*['"]([A-Za-z][A-Za-z0-9_-]+)['"]\s*\)/g;
+
 function sha256Normalized(filePath) {
   const text = fs.readFileSync(filePath, 'utf8').replace(/\r\n/g, '\n');
   return crypto.createHash('sha256').update(text, 'utf8').digest('hex');
@@ -42,8 +45,19 @@ function readManifestStrict(rootDir) {
     throw new Error(`Missing ${MANIFEST_NAME} in ${rootDir}`);
   }
   const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-  if (!parsed || parsed.sourceOfTruth !== 'desk-core' || !parsed.sharedFiles || typeof parsed.sharedFiles !== 'object') {
-    throw new Error(`Invalid ${MANIFEST_NAME} format in ${rootDir}`);
+  if (
+    !parsed ||
+    parsed.schemaVersion !== 1 ||
+    parsed.sourceOfTruth !== 'desk-core' ||
+    !parsed.sharedFiles ||
+    typeof parsed.sharedFiles !== 'object'
+  ) {
+    throw new Error(`Invalid ${MANIFEST_NAME} format or schemaVersion in ${rootDir}`);
+  }
+  const actualKeys = Object.keys(parsed.sharedFiles).sort();
+  const expectedKeys = [...SHARED_FILES].sort();
+  if (actualKeys.length !== expectedKeys.length || actualKeys.some((k, i) => k !== expectedKeys[i])) {
+    throw new Error(`${MANIFEST_NAME} key set mismatch in ${rootDir} (expected ${expectedKeys.length} exact entries)`);
   }
   return parsed;
 }
@@ -53,7 +67,7 @@ function verifyDomContract() {
   const html = fs.readFileSync(htmlPath, 'utf8');
   const htmlIds = new Set();
   const dupIds = [];
-  for (const m of html.matchAll(/\bid="([^"]+)"/g)) {
+  for (const m of html.matchAll(HTML_ID_ATTR_RE)) {
     if (htmlIds.has(m[1])) dupIds.push(m[1]);
     htmlIds.add(m[1]);
   }
@@ -72,7 +86,7 @@ function verifyDomContract() {
   const appJs = fs.readFileSync(path.join(HUB_ROOT, 'public', 'app.js'), 'utf8');
   const seenRefs = new Set();
   const missingDom = [];
-  for (const m of appJs.matchAll(/(?:\$|el|document\.getElementById)\(\s*['"]([A-Za-z][A-Za-z0-9_-]+)['"]\s*\)/g)) {
+  for (const m of appJs.matchAll(JS_DOM_ID_REF_RE)) {
     const id = m[1];
     if (seenRefs.has(id) || HUB_OPTIONAL_CROSS_SHELL_IDS.has(id)) continue;
     seenRefs.add(id);

@@ -124,7 +124,7 @@ function createWakeGuardServer({
         blocked: true,
         retryAfterSec,
         failuresInWindow: spawnFailureTimes.length,
-        msg: `连续 ${spawnFailureTimes.length} 次拉起 Desk Hub 失败，已触发熔断保护（请检查主机日志或 ${retryAfterSec} 秒后重试）`
+        msg: `连续 ${spawnFailureTimes.length} 次拉起 Desk Hub 失败，已触发熔断保护（请在本机运行 start.bat 查看启动报错，或 ${retryAfterSec} 秒后重试）`
       };
     }
     return { blocked: false, retryAfterSec: 0, failuresInWindow: spawnFailureTimes.length };
@@ -181,6 +181,7 @@ function createWakeGuardServer({
         };
       }
 
+      // 实际等待子进程就绪始终以真实墙钟计时（与熔断/限流所用的逻辑时钟 nowFn 分离）
       const deadline = Date.now() + waitReadyTimeoutMs;
       let ready = false;
       while (Date.now() < deadline) {
@@ -260,17 +261,6 @@ function createWakeGuardServer({
       }
 
       if (urlPath === '/api/wake-service' && req.method === 'POST') {
-        const rl = wakeRateLimiter.check(remoteIp);
-        if (!rl.allowed) {
-          res.setHeader('Retry-After', String(rl.retryAfterSec));
-          return sendJson(res, 429, {
-            ok: false,
-            rateLimited: true,
-            retryAfterSec: rl.retryAfterSec,
-            hostOnline: true,
-            msg: `唤醒请求过于频繁，请 ${rl.retryAfterSec} 秒后再试`
-          });
-        }
         if (authSt.failClosed) {
           return sendJson(res, 503, {
             ok: false,
@@ -291,6 +281,18 @@ function createWakeGuardServer({
             authError: true,
             hostOnline: true,
             msg: '访问口令无效，拒绝拉起 Desk Hub 服务'
+          });
+        }
+        // 鉴权通过后再计入业务限流，防止同出口 IP 下未认证流量耗尽合法唤醒额度
+        const rl = wakeRateLimiter.check(remoteIp);
+        if (!rl.allowed) {
+          res.setHeader('Retry-After', String(rl.retryAfterSec));
+          return sendJson(res, 429, {
+            ok: false,
+            rateLimited: true,
+            retryAfterSec: rl.retryAfterSec,
+            hostOnline: true,
+            msg: `唤醒请求过于频繁，请 ${rl.retryAfterSec} 秒后再试`
           });
         }
         const result = await ensureHubRunning();
