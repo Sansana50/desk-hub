@@ -29,8 +29,8 @@ test('desk-hub doctor 正常态诊断：联动探测 Hub/WakeGuard/MiHealth 且�
           assert.equal(headers['X-DeskHub-Token'], secretTok);
           return { ok: true, status: 200, latencyMs: 3, json: { ok: true } };
         }
-        if (url === 'http://127.0.0.1:8898/api/health') {
-          return { ok: true, status: 200, latencyMs: 2, json: { ok: true, hubPort: 8899, failClosed: false } };
+        if (url === 'http://127.0.0.1:8898/api/wake-health') {
+          return { ok: true, status: 200, latencyMs: 2, json: { ok: true, guard: true, hubPort: 8899, authStatus: 'file', authError: false } };
         }
         if (url === 'http://127.0.0.1:8000/api/status') {
           return { ok: true, status: 200, latencyMs: 5, json: { status: 'ok' } };

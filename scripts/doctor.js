@@ -317,14 +317,15 @@ async function runDoctorDiagnostics({
     }
   }
 
-  // 2. Wake Guard 守护服务探活
-  const wgHealth = await httpProbe(`http://127.0.0.1:${wakePort}/api/health`, { timeoutMs: 1500 });
+  // 2. Wake Guard 守护服务探活（路由为 /api/wake-health，熔断标记为 authError）
+  const wgHealth = await httpProbe(`http://127.0.0.1:${wakePort}/api/wake-health`, { timeoutMs: 1500 });
   if (wgHealth.ok && wgHealth.status === 200 && wgHealth.json) {
+    const wgFailClosed = !!(wgHealth.json.authError || wgHealth.json.failClosed);
     checks.push({
       name: 'Wake Guard 唤醒守护',
-      status: wgHealth.json.failClosed ? 'FAIL' : 'PASS',
-      detail: `127.0.0.1:${wakePort} 在线 (${wgHealth.latencyMs}ms · 目标 Hub :${wgHealth.json.hubPort || port})`,
-      fix: wgHealth.json.failClosed ? 'Wake Guard 处于 Fail-Closed，请检查共享 data/auth-token' : undefined
+      status: wgFailClosed ? 'FAIL' : 'PASS',
+      detail: `127.0.0.1:${wakePort} 在线 (${wgHealth.latencyMs}ms · 目标 Hub :${wgHealth.json.hubPort || port} · 口令源: ${wgHealth.json.authStatus || 'unknown'})`,
+      fix: wgFailClosed ? 'Wake Guard 处于 Fail-Closed，请检查共享 data/auth-token' : undefined
     });
   } else {
     checks.push({
