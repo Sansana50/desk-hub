@@ -486,3 +486,131 @@ test('Mi Health Pro 本地健康桥接：正常解析、生成 DeskMemory/health
     try { fs.rmSync(tmpMemDir, { recursive: true, force: true }); } catch (_) {}
   }
 });
+
+test('Desk Hub 端到端安全闭环：口令轮换踢断存量 SSE、旧口令 401、Fail-Closed 503 本机恢复与零字节快拒', async () => {
+  const prevTok = process.env.DESK_HUB_TOKEN;
+  const prevLoopReq = process.env.DESK_REQUIRE_LOOPBACK_TOKEN;
+  delete process.env.DESK_HUB_TOKEN;
+  delete process.env.DESK_REQUIRE_LOOPBACK_TOKEN;
+
+  const srv = createDeskHubServer();
+  await new Promise(resolve => srv.listen(0, '127.0.0.1', resolve));
+  const port = srv.address().port;
+  const base = `http://127.0.0.1:${port}`;
+  const tokenFile = path.join(TEST_DATA_DIR, 'auth-token');
+
+  const openSse = (tok) => new Promise((resolve, reject) => {
+    let closed = false;
+    let onCloseResolve = null;
+    const closedPromise = new Promise(r => { onCloseResolve = r; });
+    const req = http.get(`${base}/api/stream?token=${encodeURIComponent(tok)}`, (res) => {
+      if (res.statusCode !== 200) {
+        req.destroy();
+        return resolve({ statusCode: res.statusCode, req, closedPromise });
+      }
+      res.on('end', () => { closed = true; onCloseResolve('end'); });
+      res.on('close', () => { closed = true; onCloseResolve('close'); });
+      // 必须进入流动模式消费初始 hello 帧，否则 Readable 缓冲未清空时不会发射 end 事件
+      res.resume();
+      resolve({ statusCode: res.statusCode, req, closedPromise });
+    });
+    req.on('error', (err) => {
+      if (!closed) { closed = true; onCloseResolve('error'); }
+      reject(err);
+    });
+  });
+
+  let sse1 = null;
+  let sse2 = null;
+  try {
+    // 1. 初始化并拿到当前文件口令
+    const en1 = await (await fetch(`${base}/api/auth/enable`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({})
+    })).json();
+    assert.equal(en1.ok, true);
+    const tok1 = en1.token;
+
+    // 2. 开启严格回环模式验证未认证慢请求零字节秒拒 403
+    process.env.DESK_REQUIRE_LOOPBACK_TOKEN = '1';
+    const fastReject = await new Promise((resolve, reject) => {
+      const t0 = Date.now();
+      const slowReq = http.request({
+        hostname: '127.0.0.1',
+        port,
+        path: '/api/auth/enable',
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Content-Length': '128' }
+      }, (res) => {
+        res.resume();
+        slowReq.destroy();
+        resolve({ status: res.statusCode, elapsed: Date.now() - t0 });
+      });
+      slowReq.on('error', () => {});
+      slowReq.flushHeaders();
+      setTimeout(() => { slowReq.destroy(); reject(new Error('enable 路由未零字节快拒')); }, 2000);
+    });
+    assert.equal(fastReject.status, 403);
+    assert.ok(fastReject.elapsed < 800);
+
+    // 3. 建立存量 /api/stream SSE 并执行本机 rotate: true
+    sse1 = await openSse(tok1);
+    assert.equal(sse1.statusCode, 200);
+
+    const rotRes = await fetch(`${base}/api/auth/enable`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-DeskHub-Token': tok1 },
+      body: JSON.stringify({ rotate: true })
+    });
+    assert.equal(rotRes.status, 200);
+    const rotJson = await rotRes.json();
+    assert.equal(rotJson.rotated, true);
+    assert.notEqual(rotJson.token, tok1);
+    assert.ok(rotJson.kickedSseClients >= 1, '口令轮换后必须踢断存量 SSE 连接');
+
+    await Promise.race([
+      sse1.closedPromise,
+      new Promise((_, rej) => setTimeout(() => rej(new Error('Desk Hub 存量 SSE 未被轮换踢断')), 1500))
+    ]);
+
+    // 4. 旧口令被 401 驱逐，新口令恢复 200
+    assert.equal((await fetch(`${base}/api/status`, { headers: { 'X-DeskHub-Token': tok1 } })).status, 401);
+    assert.equal((await openSse(tok1)).statusCode, 401);
+    sse2 = await openSse(rotJson.token);
+    assert.equal(sse2.statusCode, 200);
+
+    // 5. 运行期口令文件意外变空 -> 先沿用内存缓存口令拒绝错误口令 (401)，绝不静默降级无认证
+    fs.writeFileSync(tokenFile, '', 'utf8');
+    assert.equal((await fetch(`${base}/api/status`, { headers: { 'X-DeskHub-Token': 'wrong-tok' } })).status, 401);
+    assert.equal((await fetch(`${base}/api/status`, { headers: { 'X-DeskHub-Token': rotJson.token } })).status, 200);
+
+    // 6. 无缓存态下口令文件损坏为空 -> 进入 Fail-Closed 503 -> 本机安全回环 /api/auth/enable 一键重建恢复 200
+    fs.writeFileSync(tokenFile, 'off\n', 'utf8');
+    await fetch(`${base}/api/health`); // 刷新状态清除内存缓存
+    fs.writeFileSync(tokenFile, '', 'utf8');
+    const fcRes = await fetch(`${base}/api/status`, { headers: { 'X-DeskHub-Token': rotJson.token } });
+    assert.equal(fcRes.status, 503);
+    const fcBody = await fcRes.json();
+    assert.equal(fcBody.failClosed, true);
+
+    const recoverRes = await fetch(`${base}/api/auth/enable`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({})
+    });
+    assert.equal(recoverRes.status, 200);
+    const recoverJson = await recoverRes.json();
+    assert.equal(recoverJson.ok, true);
+    assert.ok(recoverJson.token && recoverJson.token.length >= 16);
+    assert.equal((await fetch(`${base}/api/status`, { headers: { 'X-DeskHub-Token': recoverJson.token } })).status, 200);
+  } finally {
+    if (sse1 && sse1.req) sse1.req.destroy();
+    if (sse2 && sse2.req) sse2.req.destroy();
+    if (prevTok === undefined) delete process.env.DESK_HUB_TOKEN;
+    else process.env.DESK_HUB_TOKEN = prevTok;
+    if (prevLoopReq === undefined) delete process.env.DESK_REQUIRE_LOOPBACK_TOKEN;
+    else process.env.DESK_REQUIRE_LOOPBACK_TOKEN = prevLoopReq;
+    await new Promise(resolve => srv.close(resolve));
+  }
+});

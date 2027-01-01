@@ -141,9 +141,19 @@ function main() {
   }
 }
 
-try {
-  main();
-} catch (err) {
-  console.error(`[verify-shared] FAILED: ${err && err.message ? err.message : String(err)}`);
-  process.exit(1);
+if (require.main === module) {
+  try {
+    main();
+  } catch (err) {
+    console.error(`[verify-shared] FAILED: ${err && err.message ? err.message : String(err)}`);
+    process.exit(1);
+  }
 }
+
+module.exports = {
+  SHARED_FILES,
+  MANIFEST_NAME,
+  sha256Normalized,
+  readManifestStrict,
+  verifyDomContract
+};

@@ -135,6 +135,22 @@ function broadcastSse(eventName, payloadObj) {
   }
 }
 
+function closeAllSseClients() {
+  let closedCount = 0;
+  for (const [clientRes, cleanup] of Array.from(sseClients.entries())) {
+    closedCount += 1;
+    try {
+      if (typeof cleanup === 'function') {
+        cleanup();
+      } else {
+        sseClients.delete(clientRes);
+        if (!clientRes.writableEnded) clientRes.end();
+      }
+    } catch (_) {}
+  }
+  return closedCount;
+}
+
 // ==================== 通知聚合子系统（异步非阻塞 WPN 读取） ====================
 let notifyStore = loadNotifyStore();
 let winNotifications = [];
@@ -1273,25 +1289,27 @@ function createDeskHubServer() {
     }
 
     if (urlPath === '/api/auth/enable' && req.method === 'POST') {
-      const body = await readJsonBody(req, 4096);
-      const wantsRotate = !!(body && body.rotate);
       const safeLocal = isSafeLoopbackBypass(req, remoteIp);
-      // 轮换全局口令 (rotate: true) 严格限定仅本机安全回环可操作（已有口令时同时需通过常规认证，防止远程配对设备踢掉全网设备）
-      let allowed = false;
-      if (wantsRotate) {
-        allowed = safeLocal && (!(expectedTok && !authSt.failClosed) || isReqAuthorizedForHub(req, parsedUrl, remoteIp, expectedTok, authSt));
-      } else {
-        allowed = (expectedTok && !authSt.failClosed)
-          ? isReqAuthorizedForHub(req, parsedUrl, remoteIp, expectedTok, authSt)
-          : safeLocal;
-      }
-      if (!allowed) {
+      const hasActiveToken = !!(expectedTok && !authSt.failClosed);
+      const authed = hasActiveToken ? isReqAuthorizedForHub(req, parsedUrl, remoteIp, expectedTok, authSt) : false;
+      // 零字节前置快拒：无论是否带 rotate，未满足最低权限门槛的请求直接 403，绝不先消费请求体
+      if (!(hasActiveToken ? authed : safeLocal)) {
         return sendJson(res, 403, {
           ok: false,
           authError: true,
-          msg: wantsRotate
-            ? '出于安全考虑，仅允许本机安全请求轮换全局访问口令'
-            : '仅允许本机安全请求或已认证设备启用访问口令'
+          msg: '仅允许本机安全请求或已认证设备启用访问口令'
+        });
+      }
+      const body = await readJsonBody(req, 4096, 5000);
+      if (body.__tooLarge) return sendJson(res, 413, { ok: false, msg: '请求体过大' });
+      if (body.__timeout) return sendJson(res, 408, { ok: false, msg: '请求体读取超时' });
+      const wantsRotate = !!(body && body.rotate);
+      // 轮换全局口令 (rotate: true) 严格限定仅本机安全回环可操作（已有口令时同时需通过常规认证，防止远程配对设备踢掉全网设备）
+      if (wantsRotate && !safeLocal) {
+        return sendJson(res, 403, {
+          ok: false,
+          authError: true,
+          msg: '出于安全考虑，仅允许本机安全请求轮换全局访问口令'
         });
       }
       const enabled = authTokenManager.enableGeneratedToken({ rotate: wantsRotate });
@@ -1299,13 +1317,20 @@ function createDeskHubServer() {
         return sendJson(res, 400, { ok: false, msg: enabled.msg });
       }
       state.authRequired = true;
-      broadcastSse('config', { uiConfig: appConfig.ui, authRequired: true });
+      // 轮换口令或首次由无口令切换为有口令保护时，立即踢掉存量 SSE 连接（不再向将被驱逐的旧流广播）
+      let kickedSseClients = 0;
+      if (wantsRotate || (!hasActiveToken && !enabled.alreadyEnabled)) {
+        kickedSseClients = closeAllSseClients();
+      } else {
+        broadcastSse('config', { uiConfig: appConfig.ui, authRequired: true });
+      }
       return sendJson(res, 200, {
         ok: true,
         token: enabled.token,
         authRequired: true,
         alreadyEnabled: !!enabled.alreadyEnabled,
         rotated: wantsRotate,
+        kickedSseClients,
         msg: wantsRotate
           ? '已轮换全局访问口令（局域网设备需重新扫码配对）'
           : '已生成并启用随机访问口令（本机免填，局域网设备请扫码配对）'

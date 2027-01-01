@@ -3,10 +3,10 @@
   "sourceOfTruth": "desk-core",
   "sharedFiles": {
     "qr.js": "11c723e3b94bee2d7804383ae27818741fc6efb9c5f36b75bff47601e32be476",
-    "public/app.js": "af3486def6ecc28a1e9da97c6df1a7b486d11dec977e6e0786778542be945228",
+    "public/app.js": "630c962fa98e13da8de8ad95574d384e07be47e5a01b58677ac15ce6255901a3",
     "public/style.css": "d7b1ef1e8c42837331b6699ece10a7988b2f74549d696044227eae3c9ab2b857",
     "public/highlight-card.css": "3ddd0dcb5a559ad46041cc4b8066588c6dbf04155a3289d07668f71513b27c2e",
-    "src/security.js": "42ddc2b7a83bb297490675c81d8d509bb87320cbf97c4d185a0242867d623c3e",
+    "src/security.js": "2bbf1dafc123423090575f3806c3d61f4bd61c0e9d1ba50ac41e500e78bc1bb0",
     "src/config-schema.js": "8c4427fa34f0e4a79ed44a0595fa86051a037d795fe2e9a01850cddba930af41",
     "src/otp.js": "d94a31fec0950728de97c4e9c2329c4705280964b2a12268493d5e2c873ecd49",
     "src/weather.js": "ce6c8759608bedd08a50e9e08ce2338d329c29d49f9556574dc6363d294f83bb",

@@ -639,7 +639,8 @@ if (pairedByQrToken) {
 let lastAuthToastAt = 0;
 let lastFailClosedToastAt = 0;
 let authTokenRevision = 0;
-const coverBlobState = { key: '', objectUrl: '', inFlightKey: '', callbacks: [] };
+const COVER_RETRY_COOLDOWN_MS = 6000;
+const coverBlobState = { key: '', objectUrl: '', inFlightKey: '', callbacks: [], failedKey: '', failedAt: 0 };
 
 function revokeCoverBlob() {
   if (coverBlobState.objectUrl) {
@@ -649,6 +650,8 @@ function revokeCoverBlob() {
   coverBlobState.objectUrl = '';
   coverBlobState.inFlightKey = '';
   coverBlobState.callbacks = [];
+  coverBlobState.failedKey = '';
+  coverBlobState.failedAt = 0;
 }
 
 /**
@@ -666,6 +669,9 @@ function resolveMediaCoverUrl(m, onReady) {
   if (coverBlobState.key === key && coverBlobState.objectUrl) {
     return onReady(coverBlobState.objectUrl, key);
   }
+  if (coverBlobState.failedKey === key && (Date.now() - coverBlobState.failedAt) < COVER_RETRY_COOLDOWN_MS) {
+    return onReady('', key);
+  }
   if (coverBlobState.inFlightKey === key) {
     coverBlobState.callbacks.push(onReady);
     return;
@@ -681,6 +687,8 @@ function resolveMediaCoverUrl(m, onReady) {
       coverBlobState.inFlightKey = '';
       coverBlobState.callbacks = [];
       if (!blob) {
+        coverBlobState.failedKey = key;
+        coverBlobState.failedAt = Date.now();
         cbs.forEach(fn => { try { fn('', key); } catch (_) {} });
         return;
       }
@@ -688,6 +696,8 @@ function resolveMediaCoverUrl(m, onReady) {
       const prevObjUrl = coverBlobState.objectUrl;
       coverBlobState.key = key;
       coverBlobState.objectUrl = nextObjUrl;
+      coverBlobState.failedKey = '';
+      coverBlobState.failedAt = 0;
       if (prevObjUrl && prevObjUrl !== nextObjUrl) {
         try { URL.revokeObjectURL(prevObjUrl); } catch (_) {}
       }
@@ -698,6 +708,8 @@ function resolveMediaCoverUrl(m, onReady) {
       const cbs = coverBlobState.callbacks.slice();
       coverBlobState.inFlightKey = '';
       coverBlobState.callbacks = [];
+      coverBlobState.failedKey = key;
+      coverBlobState.failedAt = Date.now();
       cbs.forEach(fn => { try { fn('', key); } catch (_) {} });
     });
 }
@@ -1993,8 +2005,11 @@ function renderMedia(m) {
       resolveMediaCoverUrl(m, (resolvedUrl) => {
         if (reqKey !== loadedCoverVer) return;
         if (!resolvedUrl) {
+          // 拉取失败时必须复位 loadedCoverVer，避免同曲后续轮询永久锁死占位符（冷却退避由 resolveMediaCoverUrl 控制）
+          loadedCoverVer = -1;
           ['npCoverImg', 'detMediaCover', 'hmCoverImg'].forEach(id => $(id).classList.remove('show'));
           ['npCoverPh', 'detMediaPh', 'hmCoverPh'].forEach(id => $(id).style.display = '');
+          if ($('hmVinylLabel')) $('hmVinylLabel').style.backgroundImage = '';
           $('npAmbient').classList.remove('show');
           $('hmBg').classList.remove('show');
           return;
@@ -2025,6 +2040,7 @@ function renderMedia(m) {
     revokeCoverBlob();
     ['npCoverImg', 'detMediaCover', 'hmCoverImg'].forEach(id => $(id).classList.remove('show'));
     ['npCoverPh', 'detMediaPh', 'hmCoverPh'].forEach(id => $(id).style.display = '');
+    if ($('hmVinylLabel')) $('hmVinylLabel').style.backgroundImage = '';
     $('npAmbient').classList.remove('show');
     $('hmBg').classList.remove('show');
   }

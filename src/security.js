@@ -602,23 +602,40 @@ function writeJsonAtomicSync(filePath, data) {
 }
 
 /**
- * 安全流式读取 HTTP 请求体（Buffer 拼接避免跨 TCP 分包的 UTF-8 多字节字符乱码，超限优雅返回 __tooLarge）
+ * 安全流式读取 HTTP 请求体（Buffer 拼接避免跨 TCP 分包的 UTF-8 多字节字符乱码，
+ * 支持体积上限、提前断连 aborted/close 清理与读取超时兜底，防止协程永久悬空）
  */
-function readJsonBody(req, maxBytes = 64 * 1024) {
+function readJsonBody(req, maxBytes = 64 * 1024, timeoutMs = 10000) {
   return new Promise((resolve) => {
     const chunks = [];
     let total = 0;
     let tooLarge = false;
     let settled = false;
+    let timer = null;
+
+    function cleanupListeners() {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (typeof req.removeListener === 'function') {
+        req.removeListener('data', onData);
+        req.removeListener('end', onEnd);
+        req.removeListener('error', onError);
+        req.removeListener('aborted', onAborted);
+        req.removeListener('close', onClose);
+      }
+    }
 
     function done(val) {
       if (settled) return;
       settled = true;
+      cleanupListeners();
       resolve(val);
     }
 
-    req.on('data', (chunk) => {
-      if (tooLarge) return;
+    function onData(chunk) {
+      if (tooLarge || settled) return;
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8');
       total += buf.length;
       if (total > maxBytes) {
@@ -627,9 +644,9 @@ function readJsonBody(req, maxBytes = 64 * 1024) {
         return;
       }
       chunks.push(buf);
-    });
+    }
 
-    req.on('end', () => {
+    function onEnd() {
       if (tooLarge) return done({ __tooLarge: true });
       if (!chunks.length) return done({});
       const raw = Buffer.concat(chunks).toString('utf8');
@@ -646,9 +663,35 @@ function readJsonBody(req, maxBytes = 64 * 1024) {
         }
         return done({ body: raw.slice(0, 2000) });
       }
-    });
+    }
 
-    req.on('error', () => done({}));
+    function onError() {
+      done({});
+    }
+
+    function onAborted() {
+      done({ __aborted: true });
+    }
+
+    function onClose() {
+      if (!settled && !req.complete) {
+        done({ __aborted: true });
+      }
+    }
+
+    const parsedTimeout = Number(timeoutMs);
+    if (Number.isFinite(parsedTimeout) && parsedTimeout > 0) {
+      timer = setTimeout(() => {
+        done({ __timeout: true });
+      }, parsedTimeout);
+      if (typeof timer.unref === 'function') timer.unref();
+    }
+
+    req.on('data', onData);
+    req.on('end', onEnd);
+    req.on('error', onError);
+    req.on('aborted', onAborted);
+    req.on('close', onClose);
   });
 }
 
