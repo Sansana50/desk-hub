@@ -17,6 +17,8 @@ const {
   isSafeLoopbackOrigin,
   isSafeLoopbackBypass,
   isRequestAuthorized,
+  createRateLimiter,
+  createConcurrencyLimiter,
   buildPairingUrl,
   validateExternalHttpUrl,
   isSafeAppTarget,
@@ -140,9 +142,116 @@ test('默认持久化 Token 生命周期：新装自动生成、存量升级不�
     assert.equal(enabled.ok, true);
     assert.equal(enabled.token.length, 24);
     assert.equal(mgr.getActiveToken(), enabled.token);
+
+    // 重复调用 enableGeneratedToken 默认幂等返回已有口令，不会并发覆盖踢下线
+    const enabledAgain = mgr.enableGeneratedToken();
+    assert.equal(enabledAgain.ok, true);
+    assert.equal(enabledAgain.alreadyEnabled, true);
+    assert.equal(enabledAgain.token, enabled.token);
   } finally {
     fs.rmSync(legacyDir, { recursive: true, force: true });
   }
+});
+
+test('杜绝 Silent Fail-Open：口令文件损坏/变空时 Fail-Closed，运行期被误删沿用内存缓存绝不裸奔', () => {
+  const silentLogger = { warn() {}, error() {} };
+  const u = new URL('http://192.168.1.10:8899/api/notifications');
+
+  // 1) 启动时 auth-token 文件存在但内容为空：必须进入 failClosed，isRequestAuthorized 拒绝放行
+  const corruptDir = fs.mkdtempSync(path.join(os.tmpdir(), 'deskhub-corrupt-tok-'));
+  try {
+    fs.writeFileSync(path.join(corruptDir, 'auth-token'), '   \n', 'utf8');
+    const mgr = createAuthTokenManager({
+      dataDir: corruptDir,
+      configFile: path.join(corruptDir, 'config.json'),
+      envKeys: ['DESK_HUB_TOKEN'],
+      envObj: {},
+      logger: silentLogger
+    });
+    const st = mgr.resolveState();
+    assert.equal(st.source, 'file-error');
+    assert.equal(st.failClosed, true);
+    assert.equal(st.token, '');
+    assert.equal(isRequestAuthorized({ headers: {} }, u, st.token, { failClosed: st.failClosed }), false);
+  } finally {
+    fs.rmSync(corruptDir, { recursive: true, force: true });
+  }
+
+  // 2) auth-token 路径意外成为目录（readFileSync 抛 EISDIR）：同样 Fail-Closed
+  const dirErrRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'deskhub-dir-tok-'));
+  try {
+    fs.mkdirSync(path.join(dirErrRoot, 'auth-token'));
+    const mgr = createAuthTokenManager({
+      dataDir: dirErrRoot,
+      configFile: path.join(dirErrRoot, 'config.json'),
+      envKeys: ['DESK_HUB_TOKEN'],
+      envObj: {},
+      logger: silentLogger
+    });
+    const st = mgr.resolveState();
+    assert.equal(st.source, 'file-error');
+    assert.equal(st.failClosed, true);
+  } finally {
+    fs.rmSync(dirErrRoot, { recursive: true, force: true });
+  }
+
+  // 3) 运行期曾加载有效口令，随后文件被意外删除或清空：沿用内存缓存（source: 'file-cached'），拒绝降级裸奔
+  const runtimeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'deskhub-runtime-tok-'));
+  try {
+    const tokFile = path.join(runtimeDir, 'auth-token');
+    fs.writeFileSync(tokFile, 'live_cached_secret_token_999\n', 'utf8');
+    const mgr = createAuthTokenManager({
+      dataDir: runtimeDir,
+      configFile: path.join(runtimeDir, 'config.json'),
+      envKeys: ['DESK_HUB_TOKEN'],
+      envObj: {},
+      logger: silentLogger
+    });
+    assert.equal(mgr.resolveState().token, 'live_cached_secret_token_999');
+
+    fs.unlinkSync(tokFile);
+    const afterDelete = mgr.resolveState();
+    assert.equal(afterDelete.source, 'file-cached');
+    assert.equal(afterDelete.token, 'live_cached_secret_token_999');
+    assert.equal(isRequestAuthorized({ headers: {} }, u, afterDelete.token, { failClosed: afterDelete.failClosed }), false);
+    assert.equal(isRequestAuthorized({ headers: { 'x-deskhub-token': 'live_cached_secret_token_999' } }, u, afterDelete.token), true);
+
+    // 显式写入 off 后才允许合法关闭
+    fs.writeFileSync(tokFile, 'off\n', 'utf8');
+    const disabled = mgr.resolveState();
+    assert.equal(disabled.source, 'file-disabled');
+    assert.equal(disabled.token, '');
+    assert.equal(disabled.failClosed, false);
+  } finally {
+    fs.rmSync(runtimeDir, { recursive: true, force: true });
+  }
+});
+
+test('createRateLimiter 与 createConcurrencyLimiter 滑动窗口限流与并发槽幂等释放', () => {
+  let fakeNow = 10000;
+  const rl = createRateLimiter({ windowMs: 10000, max: 2, nowFn: () => fakeNow });
+  assert.equal(rl.check('192.168.2.5').allowed, true);
+  assert.equal(rl.check('::ffff:192.168.2.5').allowed, true);
+  const blocked = rl.check('192.168.2.5');
+  assert.equal(blocked.allowed, false);
+  assert.ok(blocked.retryAfterSec >= 1);
+
+  fakeNow += 10001;
+  assert.equal(rl.check('192.168.2.5').allowed, true);
+
+  const conc = createConcurrencyLimiter(2);
+  const r1 = conc.acquire();
+  const r2 = conc.acquire();
+  assert.ok(r1 && r2);
+  assert.equal(conc.acquire(), null);
+  r1();
+  r1(); // 重复释放幂等，不把计数减成负值
+  assert.equal(conc.getActiveCount(), 1);
+  const r3 = conc.acquire();
+  assert.ok(r3);
+  r2();
+  r3();
+  assert.equal(conc.getActiveCount(), 0);
 });
 
 test('本机回环豁免防 DNS Rebinding 与防浏览器跨站 CSRF 盲打约束', () => {

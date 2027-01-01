@@ -20,7 +20,8 @@ const {
   isAllowedIP,
   createAuthTokenManager,
   isLoopbackTokenRequired,
-  isRequestAuthorized
+  isRequestAuthorized,
+  createRateLimiter
 } = require('./src/security');
 
 const WAKE_PORT = parseInt(process.env.DESK_HUB_WAKE_PORT || '8898', 10);
@@ -77,34 +78,89 @@ function createWakeGuardServer({
   probeHubHealth = defaultProbeHubHealth,
   spawnHubServer = defaultSpawnHubServer,
   waitReadyTimeoutMs = 5500,
-  pollIntervalMs = 250
+  pollIntervalMs = 250,
+  spawnCooldownMs = 15000,
+  spawnFailureWindowMs = 10 * 60 * 1000,
+  maxSpawnFailures = 3,
+  rateLimitWindowMs = 60 * 1000,
+  rateLimitMax = 20,
+  nowFn = () => Date.now()
 } = {}) {
   const authManager = createAuthTokenManager({
     dataDir,
     configFile,
-    envKeys: ['DESK_HUB_TOKEN']
+    envKeys: ['DESK_HUB_TOKEN'],
+    nowFn
+  });
+  const wakeRateLimiter = createRateLimiter({
+    windowMs: rateLimitWindowMs,
+    max: rateLimitMax,
+    nowFn
   });
 
   let activeWakePromise = null;
+  let lastFailedSpawnAt = 0;
+  let spawnFailureTimes = [];
 
-  function getActiveToken() {
-    return authManager.resolveState().token;
+  function pruneFailures(now) {
+    const cutoff = now - spawnFailureWindowMs;
+    spawnFailureTimes = spawnFailureTimes.filter(ts => ts > cutoff);
+  }
+
+  function checkSpawnCircuit(now) {
+    pruneFailures(now);
+    if (lastFailedSpawnAt > 0 && spawnCooldownMs > 0 && (now - lastFailedSpawnAt) < spawnCooldownMs) {
+      const retryAfterSec = Math.max(1, Math.ceil((spawnCooldownMs - (now - lastFailedSpawnAt)) / 1000));
+      return {
+        blocked: true,
+        retryAfterSec,
+        failuresInWindow: spawnFailureTimes.length,
+        msg: `上次拉起 Desk Hub 未能就绪，防崩溃风暴冷却中，请 ${retryAfterSec} 秒后重试`
+      };
+    }
+    if (maxSpawnFailures > 0 && spawnFailureTimes.length >= maxSpawnFailures) {
+      const retryAfterSec = Math.max(1, Math.ceil(((spawnFailureTimes[0] + spawnFailureWindowMs) - now) / 1000));
+      return {
+        blocked: true,
+        retryAfterSec,
+        failuresInWindow: spawnFailureTimes.length,
+        msg: `连续 ${spawnFailureTimes.length} 次拉起 Desk Hub 失败，已触发熔断保护（请检查主机日志或 ${retryAfterSec} 秒后重试）`
+      };
+    }
+    return { blocked: false, retryAfterSec: 0, failuresInWindow: spawnFailureTimes.length };
   }
 
   async function ensureHubRunning() {
     if (activeWakePromise) return activeWakePromise;
     activeWakePromise = (async () => {
-      const t0 = Date.now();
+      const t0 = nowFn();
       const alreadyUp = await probeHubHealth(hubPort, 650);
       if (alreadyUp) {
+        spawnFailureTimes = [];
+        lastFailedSpawnAt = 0;
         return {
           ok: true,
           alreadyRunning: true,
           started: false,
           hubReady: true,
           hubPort,
-          elapsedMs: Date.now() - t0,
+          elapsedMs: nowFn() - t0,
           msg: 'Desk Hub 服务已在线'
+        };
+      }
+
+      const circuit = checkSpawnCircuit(nowFn());
+      if (circuit.blocked) {
+        return {
+          ok: false,
+          alreadyRunning: false,
+          started: false,
+          hubReady: false,
+          circuitOpen: true,
+          retryAfterSec: circuit.retryAfterSec,
+          failuresInWindow: circuit.failuresInWindow,
+          hubPort,
+          msg: circuit.msg
         };
       }
 
@@ -112,6 +168,9 @@ function createWakeGuardServer({
       try {
         pid = spawnHubServer(serverScriptPath, workDir);
       } catch (err) {
+        const failAt = nowFn();
+        lastFailedSpawnAt = failAt;
+        spawnFailureTimes.push(failAt);
         return {
           ok: false,
           alreadyRunning: false,
@@ -132,6 +191,15 @@ function createWakeGuardServer({
         }
       }
 
+      if (ready) {
+        spawnFailureTimes = [];
+        lastFailedSpawnAt = 0;
+      } else {
+        const failAt = nowFn();
+        lastFailedSpawnAt = failAt;
+        spawnFailureTimes.push(failAt);
+      }
+
       return {
         ok: ready,
         alreadyRunning: false,
@@ -139,7 +207,7 @@ function createWakeGuardServer({
         hubReady: ready,
         pid,
         hubPort,
-        elapsedMs: Date.now() - t0,
+        elapsedMs: nowFn() - t0,
         msg: ready
           ? '已自动拉起 Desk Hub 服务并确认就绪'
           : '已触发启动 Desk Hub，但等待健康就绪超时'
@@ -172,7 +240,8 @@ function createWakeGuardServer({
       }
 
       const urlPath = parsedUrl.pathname;
-      const expectedTok = getActiveToken();
+      const authSt = authManager.resolveState();
+      const expectedTok = authSt.token;
       const allowLoopbackBypass = !isLoopbackTokenRequired(['DESK_REQUIRE_LOOPBACK_TOKEN', 'DESK_HUB_REQUIRE_LOOPBACK_TOKEN']);
 
       if (urlPath === '/api/wake-health' && req.method === 'GET') {
@@ -183,13 +252,39 @@ function createWakeGuardServer({
           hostOnline: true,
           hubPort,
           hubOnline,
-          authRequired: !!expectedTok,
+          authRequired: !!expectedTok || !!authSt.failClosed,
+          authStatus: authSt.source,
+          authError: !!authSt.failClosed,
           uptimeSec: Math.floor(process.uptime())
         });
       }
 
       if (urlPath === '/api/wake-service' && req.method === 'POST') {
-        const authed = isRequestAuthorized(req, parsedUrl, expectedTok, { remoteIp, allowLoopbackBypass });
+        const rl = wakeRateLimiter.check(remoteIp);
+        if (!rl.allowed) {
+          res.setHeader('Retry-After', String(rl.retryAfterSec));
+          return sendJson(res, 429, {
+            ok: false,
+            rateLimited: true,
+            retryAfterSec: rl.retryAfterSec,
+            hostOnline: true,
+            msg: `唤醒请求过于频繁，请 ${rl.retryAfterSec} 秒后再试`
+          });
+        }
+        if (authSt.failClosed) {
+          return sendJson(res, 503, {
+            ok: false,
+            authError: true,
+            failClosed: true,
+            hostOnline: true,
+            msg: '访问口令文件异常不可读，唤醒守卫已进入 Fail-Closed 保护模式'
+          });
+        }
+        const authed = isRequestAuthorized(req, parsedUrl, expectedTok, {
+          remoteIp,
+          allowLoopbackBypass,
+          failClosed: !!authSt.failClosed
+        });
         if (!authed) {
           return sendJson(res, 401, {
             ok: false,
@@ -199,7 +294,11 @@ function createWakeGuardServer({
           });
         }
         const result = await ensureHubRunning();
-        return sendJson(res, result.ok ? 200 : 503, result);
+        const code = result.ok ? 200 : (result.circuitOpen ? 429 : 503);
+        if (result.circuitOpen && result.retryAfterSec) {
+          res.setHeader('Retry-After', String(result.retryAfterSec));
+        }
+        return sendJson(res, code, result);
       }
 
       return sendJson(res, 404, { ok: false, msg: 'Not Found' });

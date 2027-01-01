@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "sourceOfTruth": "desk-core",
+  "sharedFiles": {
+    "qr.js": "11c723e3b94bee2d7804383ae27818741fc6efb9c5f36b75bff47601e32be476",
+    "public/app.js": "0143af44e6a3b4c887f3d088bdda15f780fe88e818a89a686bd55a83bb71aa75",
+    "public/style.css": "5772d1150360392edbf70593d1a6ede20a217c056f8d3c600e88c03bebd822da",
+    "public/highlight-card.css": "3ddd0dcb5a559ad46041cc4b8066588c6dbf04155a3289d07668f71513b27c2e",
+    "src/security.js": "258d3b51b10f90c11ca8a1dcf974fcfa50c528ecf3af1a4bc35544eef5e81ff7",
+    "src/config-schema.js": "8c4427fa34f0e4a79ed44a0595fa86051a037d795fe2e9a01850cddba930af41",
+    "src/otp.js": "d94a31fec0950728de97c4e9c2329c4705280964b2a12268493d5e2c873ecd49",
+    "src/weather.js": "ce6c8759608bedd08a50e9e08ce2338d329c29d49f9556574dc6363d294f83bb",
+    "src/widgets.js": "f5b2ad42e05dabd1d0b3dabdcbff44286306f2155477aeebf6ddeb6dbae8bfa2"
+  }
+}

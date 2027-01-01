@@ -115,7 +115,24 @@ test('Desk Hub HTTP Server 集成测试：健康检查、Token 鉴权、SSE 总�
     assert.match(qrHtml, /已自动内嵌访问口令/);
     assert.equal(qrHtml.includes('unit-test-hub-token'), false, '/qr HTML 文本不得明文泄露访问口令');
 
-    // 2. 未携带口令写接口与 SSE 应返回 401
+    // 2. 声明式默认拒绝校验：匿名与错误口令访问全部敏感 GET 读接口、写接口与 SSE 均严格返回 401
+    for (const privPath of [
+      '/api/notifications',
+      '/api/notes',
+      '/api/mi-health',
+      '/api/status',
+      '/api/config',
+      '/api/widgets',
+      '/api/extensions',
+      '/api/media/cover',
+      '/api/stream'
+    ]) {
+      assert.equal((await fetch(`${base}${privPath}`)).status, 401, `匿名 GET ${privPath} 必须返回 401`);
+      assert.equal((await fetch(`${base}${privPath}`, {
+        headers: { 'X-DeskHub-Token': 'wrong-token' }
+      })).status, 401, `错误口令 GET ${privPath} 必须返回 401`);
+    }
+
     const unauthNotify = await fetch(`${base}/api/notify`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -123,8 +140,12 @@ test('Desk Hub HTTP Server 集成测试：健康检查、Token 鉴权、SSE 总�
     });
     assert.equal(unauthNotify.status, 401);
 
-    const unauthSse = await fetch(`${base}/api/stream`);
-    assert.equal(unauthSse.status, 401);
+    // 携带正确口令后可正常读取通知、便签、状态与健康数据
+    for (const okPath of ['/api/notifications', '/api/notes', '/api/mi-health', '/api/status', '/api/config', '/api/widgets', '/api/extensions']) {
+      assert.equal((await fetch(`${base}${okPath}`, {
+        headers: { 'X-DeskHub-Token': 'unit-test-hub-token' }
+      })).status, 200, `认证 GET ${okPath} 应返回 200`);
+    }
 
     // 3. 携带口令 SSE 正常握手，且新通知推送后立即可查
     const c = new AbortController();
@@ -228,13 +249,15 @@ test('Desk Hub HTTP Server 默认模式：本机合法回环免密放行、恶�
   });
 
   try {
-    // 1) 合法本机回环原生请求（无 Origin，合法 Host）免 Token 放行
+    // 1) 合法本机回环原生请求（无 Origin，合法 Host）免 Token 放行写接口与隐私读接口
     const okRes = await fetch(`${base}/api/notify`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ source: 'Local', title: 'OK', body: 'loopback ok' })
     });
     assert.equal(okRes.status, 200);
+    assert.equal((await fetch(`${base}/api/notifications`)).status, 200);
+    assert.equal((await fetch(`${base}/api/notes`)).status, 200);
 
     // 2) 跨站 Origin / Origin: null / Sec-Fetch-Site: cross-site / 外部 Referer (旧 WebView GET CSRF) / DNS Rebinding Host 全部严格返回 401
     assert.equal(await rawHttpPost({ Host: `127.0.0.1:${port}`, Origin: 'https://evil.example' }), 401);
@@ -242,6 +265,10 @@ test('Desk Hub HTTP Server 默认模式：本机合法回环免密放行、恶�
     assert.equal(await rawHttpPost({ Host: `127.0.0.1:${port}`, 'Sec-Fetch-Site': 'cross-site' }), 401);
     assert.equal(await rawHttpPost({ Host: `127.0.0.1:${port}`, Referer: 'https://evil.example/page' }), 401);
     assert.equal(await rawHttpPost({ Host: 'evil.rebind.test:8899' }), 401);
+    // 跨站读通知同样必须拦截 401
+    assert.equal((await fetch(`${base}/api/notifications`, {
+      headers: { Origin: 'https://evil.example', 'Sec-Fetch-Site': 'cross-site' }
+    })).status, 401);
 
     // 3) 跨站请求访问 /api/network 不得内嵌口令二维码
     const evilNet = await (await fetch(`${base}/api/network`, {
@@ -258,6 +285,19 @@ test('Desk Hub HTTP Server 默认模式：本机合法回环免密放行、恶�
     assert.equal(evilEnable.status, 403);
 
     delete process.env.DESK_HUB_TOKEN;
+    const authFile = path.join(TEST_DATA_DIR, 'auth-token');
+    // 5a) 运行期误删 auth-token 文件：内存缓存仍保持激活，严格回环无口令不得绕过（返回 403，杜绝 Silent Fail-Open）
+    try { fs.unlinkSync(authFile); } catch (_) {}
+    process.env.DESK_REQUIRE_LOOPBACK_TOKEN = '1';
+    assert.equal((await fetch(`${base}/api/auth/enable`, { method: 'POST' })).status, 403);
+
+    // 5b) 显式无口令态（file-disabled / 存量未设口令）且开启 DESK_REQUIRE_LOOPBACK_TOKEN=1：
+    //     本机合法回环仍可调用 /api/auth/enable 初始化首份口令（修复 403 死锁），跨站仍拒绝 403
+    fs.writeFileSync(authFile, 'off\n', 'utf8');
+    assert.equal((await fetch(`${base}/api/auth/enable`, {
+      method: 'POST',
+      headers: { Origin: 'https://evil.example' }
+    })).status, 403);
     const localEnable = await fetch(`${base}/api/auth/enable`, { method: 'POST' });
     assert.equal(localEnable.status, 200);
     const enabledJson = await localEnable.json();

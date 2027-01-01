@@ -105,14 +105,35 @@ function writeAuthTokenFileSync(tokenFilePath, tokenValue) {
 /**
  * 创建持久化口令管理器：
  * 优先级：环境变量 (DESK_*_TOKEN) > data/auth-token > 全新安装自动生成（存量配置升级不静默强开）
+ *
+ * Fail-Closed 保障（杜绝 Silent Fail-Open）：
+ * - 若 data/auth-token 曾成功加载过有效口令，运行期遇到杀毒软件瞬时锁文件、权限异常或被误删，
+ *   优先继续沿用进程内最后一次有效口令（source: 'file-cached'）并输出限频告警，绝不静默降级为无认证。
+ * - 若文件存在但首次读取失败、为目录或内容意外为空，且无进程内缓存，则返回 failClosed: true，
+ *   上层安全守卫必须拒绝受保护接口请求（503/401），绝不放行。
  */
 function createAuthTokenManager({
   dataDir,
   configFile,
   envKeys = ['DESK_HUB_TOKEN'],
-  envObj = process.env
+  envObj = process.env,
+  nowFn = () => Date.now(),
+  logger = console
 } = {}) {
   const tokenFile = path.join(String(dataDir || '.'), 'auth-token');
+  let lastKnownFileToken = '';
+  let observedFileToken = false;
+  let lastWarnAt = 0;
+
+  function warnThrottled(msg, isError = false) {
+    const now = nowFn();
+    if (now - lastWarnAt < 60000) return;
+    lastWarnAt = now;
+    try {
+      if (isError && logger && typeof logger.error === 'function') logger.error(msg);
+      else if (logger && typeof logger.warn === 'function') logger.warn(msg);
+    } catch (_) {}
+  }
 
   function readEnvState() {
     for (const key of envKeys) {
@@ -120,24 +141,85 @@ function createAuthTokenManager({
       const raw = String(envObj[key] || '').trim();
       if (!raw) continue;
       if (isTokenExplicitlyDisabled(raw)) {
-        return { token: '', source: 'env-disabled', envKey: key, disabled: true };
+        return { token: '', source: 'env-disabled', envKey: key, disabled: true, failClosed: false };
       }
-      return { token: raw, source: 'env', envKey: key, disabled: false };
+      return { token: raw, source: 'env', envKey: key, disabled: false, failClosed: false };
     }
     return null;
   }
 
   function readFileState() {
+    let exists = false;
     try {
-      if (!fs.existsSync(tokenFile)) return null;
-      const raw = fs.readFileSync(tokenFile, 'utf8').trim();
-      if (!raw) return null;
-      if (isTokenExplicitlyDisabled(raw)) {
-        return { token: '', source: 'file-disabled', disabled: true };
-      }
-      return { token: raw, source: 'file', disabled: false };
+      exists = fs.existsSync(tokenFile);
     } catch (_) {
+      exists = true;
+    }
+
+    if (!exists) {
+      if (observedFileToken && lastKnownFileToken) {
+        warnThrottled(`[DeskSecurity] 检测到持久化口令文件缺失 (${tokenFile})，继续保持内存缓存口令保护（拒绝降级为无认证）`);
+        return {
+          token: lastKnownFileToken,
+          source: 'file-cached',
+          disabled: false,
+          failClosed: false,
+          warning: 'auth-token-missing-using-cache'
+        };
+      }
       return null;
+    }
+
+    try {
+      const raw = fs.readFileSync(tokenFile, 'utf8').trim();
+      if (!raw) {
+        if (observedFileToken && lastKnownFileToken) {
+          warnThrottled(`[DeskSecurity] 口令文件意外为空 (${tokenFile})，已继续沿用内存缓存口令保护`);
+          return {
+            token: lastKnownFileToken,
+            source: 'file-cached',
+            disabled: false,
+            failClosed: false,
+            warning: 'auth-token-empty-using-cache'
+          };
+        }
+        warnThrottled(`[DeskSecurity] 口令文件存在但内容为空 (${tokenFile})，已进入 Fail-Closed 保护模式`, true);
+        return {
+          token: '',
+          source: 'file-error',
+          disabled: false,
+          failClosed: true,
+          warning: 'auth-token-empty'
+        };
+      }
+      if (isTokenExplicitlyDisabled(raw)) {
+        observedFileToken = false;
+        lastKnownFileToken = '';
+        return { token: '', source: 'file-disabled', disabled: true, failClosed: false };
+      }
+      observedFileToken = true;
+      lastKnownFileToken = raw;
+      return { token: raw, source: 'file', disabled: false, failClosed: false };
+    } catch (err) {
+      const errMsg = err && err.message ? err.message : String(err);
+      if (observedFileToken && lastKnownFileToken) {
+        warnThrottled(`[DeskSecurity] 读取口令文件失败 (${errMsg})，已沿用内存缓存口令防止瞬时锁导致裸奔`);
+        return {
+          token: lastKnownFileToken,
+          source: 'file-cached',
+          disabled: false,
+          failClosed: false,
+          warning: 'auth-token-unreadable-using-cache'
+        };
+      }
+      warnThrottled(`[DeskSecurity] 读取口令文件失败 (${errMsg})，已进入 Fail-Closed 保护模式`, true);
+      return {
+        token: '',
+        source: 'file-error',
+        disabled: false,
+        failClosed: true,
+        warning: 'auth-token-unreadable'
+      };
     }
   }
 
@@ -146,7 +228,7 @@ function createAuthTokenManager({
     if (envSt) return envSt;
     const fileSt = readFileState();
     if (fileSt) return fileSt;
-    return { token: '', source: 'none', disabled: false };
+    return { token: '', source: 'none', disabled: false, failClosed: false };
   }
 
   function init({ isFreshInstall } = {}) {
@@ -160,25 +242,44 @@ function createAuthTokenManager({
     if (fresh) {
       const tok = generateRandomAuthToken();
       if (writeAuthTokenFileSync(tokenFile, tok)) {
-        return { token: tok, source: 'file', disabled: false, generated: true, legacyUpgrade: false };
+        observedFileToken = true;
+        lastKnownFileToken = tok;
+        return { token: tok, source: 'file', disabled: false, failClosed: false, generated: true, legacyUpgrade: false };
       }
     }
-    return { token: '', source: 'none', disabled: false, generated: false, legacyUpgrade: !fresh };
+    return { token: '', source: 'none', disabled: false, failClosed: false, generated: false, legacyUpgrade: !fresh };
   }
 
-  function enableGeneratedToken() {
-    const envSt = readEnvState();
-    if (envSt && envSt.token) {
-      return { ok: false, msg: `当前已通过环境变量 ${envSt.envKey} 固定配置访问口令` };
+  let enablingLock = false;
+  function enableGeneratedToken({ rotate = false } = {}) {
+    if (enablingLock) {
+      return { ok: false, busy: true, msg: '正在生成访问口令，请稍候重试' };
     }
-    if (envSt && envSt.disabled) {
-      return { ok: false, msg: `当前环境变量 ${envSt.envKey} 已显式关闭口令保护，请移除后再启用` };
+    enablingLock = true;
+    try {
+      const envSt = readEnvState();
+      if (envSt && envSt.token) {
+        return { ok: false, msg: `当前已通过环境变量 ${envSt.envKey} 固定配置访问口令` };
+      }
+      if (envSt && envSt.disabled) {
+        return { ok: false, msg: `当前环境变量 ${envSt.envKey} 已显式关闭口令保护，请移除后再启用` };
+      }
+      if (!rotate) {
+        const curFile = readFileState();
+        if (curFile && curFile.source === 'file' && curFile.token) {
+          return { ok: true, token: curFile.token, source: 'file', alreadyEnabled: true };
+        }
+      }
+      const tok = generateRandomAuthToken();
+      if (!writeAuthTokenFileSync(tokenFile, tok)) {
+        return { ok: false, msg: '写入 data/auth-token 失败，请检查目录写权限' };
+      }
+      observedFileToken = true;
+      lastKnownFileToken = tok;
+      return { ok: true, token: tok, source: 'file' };
+    } finally {
+      enablingLock = false;
     }
-    const tok = generateRandomAuthToken();
-    if (!writeAuthTokenFileSync(tokenFile, tok)) {
-      return { ok: false, msg: '写入 data/auth-token 失败，请检查目录写权限' };
-    }
-    return { ok: true, token: tok, source: 'file' };
   }
 
   return {
@@ -258,8 +359,10 @@ function isLoopbackTokenRequired(envKeys = ['DESK_REQUIRE_LOOPBACK_TOKEN'], envO
 
 /**
  * 校验 HTTP 请求是否携带有效访问口令（支持 X-DeskHub-Token、Authorization Bearer、?token= 及受约束的本机回环豁免）
+ * 当 options.failClosed === true 时（例如持久化口令文件损坏/不可读），强制拒绝访问绝不 Fail-Open。
  */
 function isRequestAuthorized(req, parsedUrl, expectedToken, options = {}) {
+  if (options && options.failClosed) return false;
   const token = String(expectedToken || '').trim();
   if (!token) return true;
   const headers = (req && req.headers) || {};
@@ -273,6 +376,89 @@ function isRequestAuthorized(req, parsedUrl, expectedToken, options = {}) {
     return true;
   }
   return false;
+}
+
+/**
+ * 轻量滑动窗口速率限制器（按 IP/Key 限流，自带容量上限回收，零第三方依赖）
+ */
+function createRateLimiter({
+  windowMs = 60 * 1000,
+  max = 30,
+  maxKeys = 256,
+  nowFn = () => Date.now()
+} = {}) {
+  const buckets = new Map();
+
+  function sweep(now) {
+    const cutoff = now - windowMs;
+    for (const [k, arr] of buckets.entries()) {
+      const kept = arr.filter(ts => ts > cutoff);
+      if (kept.length === 0) buckets.delete(k);
+      else buckets.set(k, kept);
+    }
+    while (buckets.size > maxKeys) {
+      const oldest = buckets.keys().next().value;
+      if (oldest === undefined) break;
+      buckets.delete(oldest);
+    }
+  }
+
+  function check(rawKey, limitOverride) {
+    const key = String(rawKey || 'unknown').trim().replace(/^::ffff:/i, '') || 'unknown';
+    const limit = Number.isFinite(Number(limitOverride)) && Number(limitOverride) > 0 ? Number(limitOverride) : max;
+    const now = nowFn();
+    const cutoff = now - windowMs;
+    if (buckets.size > maxKeys) sweep(now);
+    const prev = buckets.get(key) || [];
+    const active = prev.filter(ts => ts > cutoff);
+    if (active.length >= limit) {
+      buckets.set(key, active);
+      const retryAfterMs = Math.max(1000, (active[0] + windowMs) - now);
+      return {
+        allowed: false,
+        remaining: 0,
+        retryAfterSec: Math.ceil(retryAfterMs / 1000)
+      };
+    }
+    active.push(now);
+    buckets.set(key, active);
+    return {
+      allowed: true,
+      remaining: Math.max(0, limit - active.length),
+      retryAfterSec: 0
+    };
+  }
+
+  function reset() {
+    buckets.clear();
+  }
+
+  return { check, reset };
+}
+
+/**
+ * 轻量并发闸门（防止昂贵外部请求如 TTS 合成被打爆）
+ */
+function createConcurrencyLimiter(maxConcurrent = 2) {
+  const limit = Math.max(1, parseInt(maxConcurrent, 10) || 1);
+  let active = 0;
+
+  function acquire() {
+    if (active >= limit) return null;
+    active += 1;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      active = Math.max(0, active - 1);
+    };
+  }
+
+  return {
+    acquire,
+    getActiveCount: () => active,
+    maxConcurrent: limit
+  };
 }
 
 /**
@@ -462,6 +648,8 @@ module.exports = {
   isSafeLoopbackBypass,
   isLoopbackTokenRequired,
   isRequestAuthorized,
+  createRateLimiter,
+  createConcurrencyLimiter,
   buildPairingUrl,
   validateExternalHttpUrl,
   isSafeAppTarget,

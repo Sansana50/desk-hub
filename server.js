@@ -94,26 +94,43 @@ const authTokenManager = createAuthTokenManager({
 });
 const initialAuthState = authTokenManager.init({ isFreshInstall });
 
-function getAuthToken() {
-  return authTokenManager.getActiveToken();
+function getAuthState() {
+  return authTokenManager.resolveState();
 }
 
-function isReqAuthorizedForHub(req, parsedUrl, remoteIp, expectedTok) {
-  const allowLoopbackBypass = !isLoopbackTokenRequired(['DESK_REQUIRE_LOOPBACK_TOKEN', 'DESK_HUB_REQUIRE_LOOPBACK_TOKEN']);
-  return isRequestAuthorized(req, parsedUrl, expectedTok, { remoteIp, allowLoopbackBypass });
+function getAuthToken() {
+  return getAuthState().token;
 }
+
+function isReqAuthorizedForHub(req, parsedUrl, remoteIp, expectedTok, authState) {
+  const allowLoopbackBypass = !isLoopbackTokenRequired(['DESK_REQUIRE_LOOPBACK_TOKEN', 'DESK_HUB_REQUIRE_LOOPBACK_TOKEN']);
+  return isRequestAuthorized(req, parsedUrl, expectedTok, {
+    remoteIp,
+    allowLoopbackBypass,
+    failClosed: !!(authState && authState.failClosed)
+  });
+}
+
+// 声明式最小公开 API 白名单（其余全部 /api/* 默认拒绝并要求通过口令或合法本机回环鉴权）
+const HUB_PUBLIC_API_ROUTES = new Set([
+  'GET /api/health',
+  'GET /api/network',
+  'POST /api/auth/enable'
+]);
+const MAX_SSE_CLIENTS = 32;
 
 // ==================== 实时 SSE 事件总线 (/api/stream) ====================
-const sseClients = new Set();
+const sseClients = new Map(); // res -> cleanup
 
 function broadcastSse(eventName, payloadObj) {
   if (!sseClients.size) return;
   const msg = `event: ${eventName}\ndata: ${JSON.stringify(payloadObj)}\n\n`;
-  for (const res of Array.from(sseClients)) {
+  for (const [res, cleanup] of Array.from(sseClients.entries())) {
     try {
       res.write(msg);
     } catch (_) {
-      sseClients.delete(res);
+      if (typeof cleanup === 'function') cleanup();
+      else sseClients.delete(res);
     }
   }
 }
@@ -1218,7 +1235,8 @@ function createDeskHubServer() {
         return;
       }
       const urlPath = parsedUrl.pathname;
-    const expectedTok = getAuthToken();
+    const authSt = getAuthState();
+    const expectedTok = authSt.token;
 
     if (urlPath === '/api/health' && req.method === 'GET') {
       return sendJson(res, 200, {
@@ -1226,17 +1244,20 @@ function createDeskHubServer() {
         version: state.appVersion,
         platform: process.platform,
         agentReady: hostPlatform.isAgentReady(),
+        authRequired: !!expectedTok || !!authSt.failClosed,
+        authStatus: authSt.source,
+        authError: !!authSt.failClosed,
         uptimeSec: Math.floor(process.uptime())
       });
     }
 
     if (urlPath === '/api/network' && req.method === 'GET') {
-      const canEmbedTok = !!expectedTok && isReqAuthorizedForHub(req, parsedUrl, remoteIp, expectedTok);
+      const canEmbedTok = !authSt.failClosed && !!expectedTok && isReqAuthorizedForHub(req, parsedUrl, remoteIp, expectedTok, authSt);
       const urls = getNetworkUrls({ embedToken: canEmbedTok ? expectedTok : '' });
       return sendJson(res, 200, {
         ok: true,
         port: PORT,
-        authRequired: !!expectedTok,
+        authRequired: !!expectedTok || !!authSt.failClosed,
         tokenEmbedded: canEmbedTok,
         primaryUrl: urls[0] ? urls[0].url : `http://127.0.0.1:${PORT}/`,
         urls
@@ -1244,24 +1265,25 @@ function createDeskHubServer() {
     }
 
     if (urlPath === '/qr' && req.method === 'GET') {
-      const canEmbedTok = !!expectedTok && isReqAuthorizedForHub(req, parsedUrl, remoteIp, expectedTok);
-      const html = Buffer.from(renderQrConnectPage({ embedToken: canEmbedTok ? expectedTok : '', authRequired: !!expectedTok }), 'utf8');
+      const canEmbedTok = !authSt.failClosed && !!expectedTok && isReqAuthorizedForHub(req, parsedUrl, remoteIp, expectedTok, authSt);
+      const html = Buffer.from(renderQrConnectPage({ embedToken: canEmbedTok ? expectedTok : '', authRequired: !!expectedTok || !!authSt.failClosed }), 'utf8');
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Length': html.length });
       res.end(html);
       return;
     }
 
     if (urlPath === '/api/auth/enable' && req.method === 'POST') {
-      const loopbackTokRequired = isLoopbackTokenRequired(['DESK_REQUIRE_LOOPBACK_TOKEN', 'DESK_HUB_REQUIRE_LOOPBACK_TOKEN']);
-      const allowed = expectedTok
-        ? isReqAuthorizedForHub(req, parsedUrl, remoteIp, expectedTok)
-        : (!loopbackTokRequired && isSafeLoopbackBypass(req, remoteIp));
+      // 若已存在有效口令则要求正常认证；若尚未配置口令（或文件损坏待恢复），允许本机合法回环初始化（修复严格回环 403 死锁）
+      const allowed = (expectedTok && !authSt.failClosed)
+        ? isReqAuthorizedForHub(req, parsedUrl, remoteIp, expectedTok, authSt)
+        : isSafeLoopbackBypass(req, remoteIp);
       if (!allowed) {
         return sendJson(res, 403, { ok: false, authError: true, msg: '仅允许本机安全请求或已认证设备启用访问口令' });
       }
-      const enabled = authTokenManager.enableGeneratedToken();
+      const body = await readJsonBody(req, 4096);
+      const enabled = authTokenManager.enableGeneratedToken({ rotate: !!(body && body.rotate) });
       if (!enabled.ok) {
-        return sendJson(res, 400, { ok: false, msg: enabled.msg });
+        return sendJson(res, enabled.busy ? 409 : 400, { ok: false, msg: enabled.msg });
       }
       state.authRequired = true;
       broadcastSse('config', { uiConfig: appConfig.ui, authRequired: true });
@@ -1269,36 +1291,9 @@ function createDeskHubServer() {
         ok: true,
         token: enabled.token,
         authRequired: true,
+        alreadyEnabled: !!enabled.alreadyEnabled,
         msg: '已生成并启用随机访问口令（本机免填，局域网设备请扫码配对）'
       });
-    }
-
-    if (urlPath === '/api/status' && req.method === 'GET') {
-      state.authRequired = !!expectedTok;
-      return sendJson(res, 200, state);
-    }
-
-    // 毫秒级 SSE 实时推送通道（支持媒体、新通知、配置更新秒级推送）
-    if (urlPath === '/api/stream' && req.method === 'GET') {
-      if (expectedTok && !isReqAuthorizedForHub(req, parsedUrl, remoteIp, expectedTok)) {
-        return sendJson(res, 401, { ok: false, authError: true, msg: '访问口令无效' });
-      }
-      res.writeHead(200, {
-        'Content-Type': 'text/event-stream; charset=utf-8',
-        'Cache-Control': 'no-cache, no-transform',
-        'Connection': 'keep-alive',
-        'X-Accel-Buffering': 'no'
-      });
-      res.write(`event: hello\ndata: ${JSON.stringify({ version: state.appVersion, ts: Date.now() })}\n\n`);
-      sseClients.add(res);
-      const keepAlive = setInterval(() => {
-        try { res.write(': ping\n\n'); } catch (_) {}
-      }, 15000);
-      req.on('close', () => {
-        clearInterval(keepAlive);
-        sseClients.delete(res);
-      });
-      return;
     }
 
     if (urlPath === '/local-theme.css' && req.method === 'GET') {
@@ -1312,6 +1307,67 @@ function createDeskHubServer() {
       return;
     }
 
+    // 声明式默认拒绝守卫：除显式白名单 HUB_PUBLIC_API_ROUTES 外，全部 /api/*（含所有敏感 GET 读接口）默认校验口令
+    const routeKey = `${req.method} ${urlPath}`;
+    if (urlPath.startsWith('/api/') && !HUB_PUBLIC_API_ROUTES.has(routeKey)) {
+      if (authSt.failClosed) {
+        return sendJson(res, 503, {
+          ok: false,
+          authError: true,
+          failClosed: true,
+          msg: '访问口令文件异常不可读，服务已进入 Fail-Closed 保护模式，请检查 data/auth-token'
+        });
+      }
+      if (!isReqAuthorizedForHub(req, parsedUrl, remoteIp, expectedTok, authSt)) {
+        return sendJson(res, 401, { ok: false, authError: true, msg: '访问口令无效，请在设置中填写 DESK_HUB_TOKEN' });
+      }
+    }
+
+    if (urlPath === '/api/status' && req.method === 'GET') {
+      state.authRequired = !!expectedTok;
+      return sendJson(res, 200, state);
+    }
+
+    // 毫秒级 SSE 实时推送通道（含上限控制与完整异常清理，防句柄与定时器泄露）
+    if (urlPath === '/api/stream' && req.method === 'GET') {
+      if (sseClients.size >= MAX_SSE_CLIENTS) {
+        return sendJson(res, 503, { ok: false, msg: '实时推送通道连接数已达上限' });
+      }
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        'Connection': 'keep-alive',
+        'X-Accel-Buffering': 'no'
+      });
+      let closed = false;
+      let keepAlive = null;
+      const cleanup = () => {
+        if (closed) return;
+        closed = true;
+        if (keepAlive) clearInterval(keepAlive);
+        keepAlive = null;
+        sseClients.delete(res);
+        try { if (!res.writableEnded) res.end(); } catch (_) {}
+      };
+      sseClients.set(res, cleanup);
+      try {
+        res.write(`event: hello\ndata: ${JSON.stringify({ version: state.appVersion, ts: Date.now() })}\n\n`);
+      } catch (_) {
+        cleanup();
+        return;
+      }
+      keepAlive = setInterval(() => {
+        if (closed || res.writableEnded || res.destroyed) return cleanup();
+        try { res.write(': ping\n\n'); } catch (_) { cleanup(); }
+      }, 15000);
+      if (typeof keepAlive.unref === 'function') keepAlive.unref();
+      req.on('close', cleanup);
+      req.on('aborted', cleanup);
+      res.on('error', cleanup);
+      res.on('close', cleanup);
+      return;
+    }
+
     if (urlPath === '/api/widgets' && req.method === 'GET') {
       const force = parsedUrl.searchParams.get('refresh') === '1';
       const items = await refreshWidgets(force);
@@ -1322,9 +1378,6 @@ function createDeskHubServer() {
       return sendJson(res, 200, { ok: true, ui: appConfig.ui, authRequired: !!expectedTok });
     }
     if (urlPath === '/api/config' && req.method === 'POST') {
-      if (!isReqAuthorizedForHub(req, parsedUrl, remoteIp, expectedTok)) {
-        return sendJson(res, 401, { ok: false, authError: true, msg: '访问口令无效，请在设置中填写 DESK_HUB_TOKEN' });
-      }
       const body = await readJsonBody(req);
       if (body.__tooLarge) {
         return sendJson(res, 413, { ok: false, msg: '配置请求体超出大小限制' });
@@ -1344,16 +1397,6 @@ function createDeskHubServer() {
         ? '设置已保存（安全提示：未配置 DESK_HUB_TOKEN 时仅允许在本机新增“启动主机应用”类快捷宏）'
         : '个性化设置已保存';
       return sendJson(res, 200, { ok: true, msg, ui: appConfig.ui, blockedAppWrite: guarded.blockedAppWrite });
-    }
-
-    // 对所有写操作、剪贴板读写与共享生活记忆读取执行口令校验
-    const isProtectedApi =
-      (urlPath.startsWith('/api/') && req.method === 'POST') ||
-      (urlPath === '/api/notify') ||
-      (urlPath === '/api/clipboard') ||
-      (urlPath === '/api/memory');
-    if (isProtectedApi && !isReqAuthorizedForHub(req, parsedUrl, remoteIp, expectedTok)) {
-      return sendJson(res, 401, { ok: false, authError: true, msg: '访问口令无效，请在设置中填写 DESK_HUB_TOKEN' });
     }
 
     if (urlPath === '/api/weather/city' && req.method === 'POST') {
@@ -1444,9 +1487,6 @@ function createDeskHubServer() {
     }
 
     if (urlPath === '/api/extensions' && req.method === 'POST') {
-      if (!isReqAuthorizedForHub(req, parsedUrl, remoteIp, expectedTok)) {
-        return sendJson(res, 401, { ok: false, authError: true, msg: '访问口令无效，请在设置中填写 DESK_HUB_TOKEN' });
-      }
       const body = await readJsonBody(req);
       if (body.__tooLarge) return sendJson(res, 413, { ok: false, msg: '请求体过大' });
       const patch = body.extensions && typeof body.extensions === 'object' ? body.extensions : body;

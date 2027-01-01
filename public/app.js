@@ -3,7 +3,7 @@
 
 'use strict';
 
-const APP_VERSION = '4.0.0';
+const FALLBACK_DEMO_VERSION = '4.2.0';
 let loadedServerVersion = null;
 const $ = id => document.getElementById(id);
 
@@ -636,12 +636,25 @@ if (pairedByQrToken) {
   }, 500);
 }
 
+let lastAuthToastAt = 0;
+
+function withAuthTokenQuery(url) {
+  if (!url || !localAuthToken) return url;
+  if (/^data:|^blob:/i.test(url)) return url;
+  const sep = url.includes('?') ? '&' : '?';
+  return url + sep + 'token=' + encodeURIComponent(localAuthToken);
+}
+
 async function apiFetch(url, opts = {}) {
   const headers = Object.assign({}, opts.headers || {});
   if (localAuthToken) headers['X-DeskHub-Token'] = localAuthToken;
   const res = await fetch(url, Object.assign({ cache: 'no-store' }, opts, { headers }));
   if (res.status === 401) {
-    showToast(activeLang === 'en' ? '🔐 Invalid token. Set DESK_HUB_TOKEN in Settings.' : '🔐 访问口令无效，请在「⚙️ 设置 → 通知安全」填写口令');
+    const now = Date.now();
+    if (now - lastAuthToastAt > 15000) {
+      lastAuthToastAt = now;
+      showToast(activeLang === 'en' ? '🔐 Access token required. Scan QR or set token in Settings.' : '🔐 需要访问口令，请扫码配对或在「⚙️ 设置 → 通知安全」填写口令');
+    }
   }
   return res;
 }
@@ -1742,7 +1755,7 @@ function updateStandbyPill() {
       imgEl.src = lastMedia.coverDataUrl;
       imgEl.classList.add('show');
     } else if (lastMedia.hasCover && lastMedia.coverVer) {
-      imgEl.src = './api/media/cover?v=' + lastMedia.coverVer;
+      imgEl.src = withAuthTokenQuery('./api/media/cover?v=' + lastMedia.coverVer);
       imgEl.classList.add('show');
     }
     const who = lastMedia.artist ? ` · ${lastMedia.artist}` : '';
@@ -1900,7 +1913,7 @@ function renderMedia(m) {
   $('hmArtist').textContent = m.artist || t('unknownArtist');
   $('hmAlbum').textContent = m.album ? (t('albumDot') + m.album) : '';
 
-  const coverUrl = m.coverDataUrl || (m.hasCover && m.coverVer ? ('./api/media/cover?v=' + m.coverVer) : '');
+  const coverUrl = m.coverDataUrl || (m.hasCover && m.coverVer ? withAuthTokenQuery('./api/media/cover?v=' + m.coverVer) : '');
   if (coverUrl) {
     const key = m.coverVer != null ? m.coverVer : coverUrl;
     if (key !== loadedCoverVer) {
@@ -2265,6 +2278,11 @@ async function pollStatus() {
   }
   try {
     const res = await apiFetch('./api/status');
+    if (res.status === 401) {
+      $('connDot').classList.add('offline');
+      document.body.classList.remove('host-offline');
+      return;
+    }
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const d = await res.json();
     // 仅当服务端在运行期间发生了真实版本升级时才平滑刷新一次，消除静态常量不一致造成的首屏二次刷新
@@ -2597,7 +2615,8 @@ async function loadNote() {
     return;
   }
   try {
-    const res = await fetch('./api/notes', { cache: 'no-store' });
+    const res = await apiFetch('./api/notes', { cache: 'no-store' });
+    if (!res.ok) return;
     const d = await res.json();
     if (d.text) $('syncBox').value = d.text;
   } catch (_) {}
@@ -2834,7 +2853,7 @@ function buildDemoStatus() {
   }
   demoTrackTickMs = nowMs;
   return {
-    appVersion: APP_VERSION,
+    appVersion: FALLBACK_DEMO_VERSION,
     authRequired: false,
     detected: { tailscale: true, spacedesk: true, sunshine: true, rdp: true, gpuNvidia: true },
     host: {
