@@ -20,6 +20,7 @@ const SHARED_FILES = [
   'public/style.css',
   'public/highlight-card.css',
   'src/security.js',
+  'src/doctor-kit.js',
   'src/config-schema.js',
   'src/otp.js',
   'src/weather.js',

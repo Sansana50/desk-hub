@@ -604,6 +604,43 @@ test('Desk Hub 端到端安全闭环：口令轮换踢断存量 SSE、旧口令 
     assert.equal(recoverJson.ok, true);
     assert.ok(recoverJson.token && recoverJson.token.length >= 16);
     assert.equal((await fetch(`${base}/api/status`, { headers: { 'X-DeskHub-Token': recoverJson.token } })).status, 200);
+
+    // 7. 路由级断连防误写副作用：先写便签，再发半截断连 POST /api/notes，绝不得把便签清空
+    const noteTok = recoverJson.token;
+    assert.equal((await fetch(`${base}/api/notes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-DeskHub-Token': noteTok },
+      body: JSON.stringify({ text: 'DeskHub重要便签' })
+    })).status, 200);
+
+    await new Promise((resolve) => {
+      const req = http.request({
+        hostname: '127.0.0.1',
+        port,
+        path: '/api/notes',
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': '200',
+          'X-DeskHub-Token': noteTok
+        }
+      });
+      req.on('error', () => {});
+      req.write('{"text":');
+      setTimeout(() => { req.destroy(); setTimeout(resolve, 120); }, 40);
+    });
+    const noteAfter = await (await fetch(`${base}/api/notes`, { headers: { 'X-DeskHub-Token': noteTok } })).json();
+    assert.equal(noteAfter.text, 'DeskHub重要便签', '半截断连 POST /api/notes 绝不得清空既有便签');
+
+    // 8. 客户端伪造 {"__tooLarge":true} 属于合法 JSON 载荷，不应被带内污染误判为 413
+    const spoofRes = await fetch(`${base}/api/notes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-DeskHub-Token': noteTok },
+      body: JSON.stringify({ __tooLarge: true, text: '含保留字段名也正常' })
+    });
+    assert.equal(spoofRes.status, 200);
+    const spoofNote = await (await fetch(`${base}/api/notes`, { headers: { 'X-DeskHub-Token': noteTok } })).json();
+    assert.equal(spoofNote.text, '含保留字段名也正常');
   } finally {
     if (sse1 && sse1.req) sse1.req.destroy();
     if (sse2 && sse2.req) sse2.req.destroy();

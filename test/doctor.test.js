@@ -6,77 +6,111 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
+const TEST_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'deskhub-doctor-e2e-'));
+process.env.DESK_HUB_DATA_DIR = TEST_DATA_DIR;
+delete process.env.DESK_HUB_TOKEN;
+
+const { createDeskHubServer } = require('../server');
+const { createWakeGuardServer } = require('../wake-guard');
 const { runDoctorDiagnostics, formatDoctorReport } = require('../scripts/doctor');
 
-test('desk-hub doctor 正常态诊断：联动探测 Hub/WakeGuard/MiHealth 且绝不泄露明文口令', async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'deskhub-doc-ok-'));
-  const secretTok = 'SUPER-SECRET-HUB-DOCTOR-TOKEN-123456';
-  try {
-    fs.writeFileSync(path.join(tmpDir, 'auth-token'), secretTok + '\n', 'utf8');
-    fs.writeFileSync(path.join(tmpDir, 'config.json'), JSON.stringify({ ui: { lang: 'zh' } }), 'utf8');
+test.after(() => {
+  try { fs.rmSync(TEST_DATA_DIR, { recursive: true, force: true }); } catch (_) {}
+});
 
+test('desk-hub doctor 真实双服端到端：联测真实 Desk Hub + Wake Guard，忽略通用 PORT 且绝不泄露口令', async () => {
+  const secretTok = 'REAL-E2E-HUB-DOCTOR-TOKEN-775533';
+  fs.writeFileSync(path.join(TEST_DATA_DIR, 'auth-token'), secretTok + '\n', 'utf8');
+  fs.writeFileSync(path.join(TEST_DATA_DIR, 'config.json'), JSON.stringify({ ui: { lang: 'zh' } }), 'utf8');
+
+  const hubSrv = createDeskHubServer();
+  await new Promise(r => hubSrv.listen(0, '127.0.0.1', r));
+  const hubPort = hubSrv.address().port;
+
+  const wgSrv = createWakeGuardServer({
+    dataDir: TEST_DATA_DIR,
+    hubPort,
+    env: {},
+    logger: { log() {}, warn() {}, error() {} }
+  });
+  await new Promise(r => wgSrv.listen(0, '127.0.0.1', r));
+  const wakePort = wgSrv.address().port;
+
+  try {
     const report = await runDoctorDiagnostics({
-      dataDir: tmpDir,
-      port: 8899,
-      wakePort: 8898,
-      healthPort: 8000,
-      env: {},
-      httpProbe: async (url, { headers } = {}) => {
-        if (url === 'http://127.0.0.1:8899/api/health') {
-          return { ok: true, status: 200, latencyMs: 2, json: { ok: true, version: '4.2.0', authStatus: 'file', failClosed: false } };
-        }
-        if (url === 'http://127.0.0.1:8899/api/status') {
-          assert.equal(headers['X-DeskHub-Token'], secretTok);
-          return { ok: true, status: 200, latencyMs: 3, json: { ok: true } };
-        }
-        if (url === 'http://127.0.0.1:8898/api/wake-health') {
-          return { ok: true, status: 200, latencyMs: 2, json: { ok: true, guard: true, hubPort: 8899, authStatus: 'file', authError: false } };
-        }
-        if (url === 'http://127.0.0.1:8000/api/status') {
-          return { ok: true, status: 200, latencyMs: 5, json: { status: 'ok' } };
-        }
-        return { ok: false, status: 0, error: 'unexpected' };
-      }
+      dataDir: TEST_DATA_DIR,
+      port: hubPort,
+      wakePort,
+      healthPort: 59998,
+      env: {}
     });
 
     assert.equal(report.summary.fail, 0);
     assert.equal(report.summary.warn, 0);
+    assert.equal(report.live.failClosed, false);
+    assert.equal(report.checks.find(c => c.name === '本机 Desk Hub 服务').status, 'PASS');
+    assert.equal(report.checks.find(c => c.name === '本机接口鉴权自洽性').status, 'PASS');
+    assert.equal(report.checks.find(c => c.name === 'Wake Guard 唤醒守护').status, 'PASS');
+
     const txt = formatDoctorReport(report);
     const jsonStr = JSON.stringify(report);
     assert.equal(txt.includes(secretTok), false, '文本报告绝不得泄露明文口令');
     assert.equal(jsonStr.includes(secretTok), false, 'JSON 报告绝不得泄露明文口令');
+
+    // 验证通用 PORT 不会覆盖默认 DESK_HUB_PORT (8899)
+    const portCheckReport = await runDoctorDiagnostics({
+      dataDir: TEST_DATA_DIR,
+      env: { PORT: '59999' },
+      httpProbe: async () => ({ ok: false, status: 0, error: 'ECONNREFUSED' })
+    });
+    assert.equal(portCheckReport.port, 8899, 'doctor 必须仅认 DESK_HUB_PORT，忽略通用 PORT');
   } finally {
-    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (_) {}
+    await new Promise(r => wgSrv.close(r));
+    await new Promise(r => hubSrv.close(r));
   }
 });
 
-test('desk-hub doctor 故障态诊断：识别口令进程不一致 (401) 与 Fail-Closed 同名目录冲突', async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'deskhub-doc-fail-'));
+test('desk-hub doctor 真实双服 Fail-Closed 熔断契约：Desk Hub 与 Wake Guard 均通过 authError 直接判 FAIL', async () => {
+  const tokenFile = path.join(TEST_DATA_DIR, 'auth-token');
+  const hubSrv = createDeskHubServer();
+  await new Promise(r => hubSrv.listen(0, '127.0.0.1', r));
+  const hubPort = hubSrv.address().port;
+
+  const wgSrv = createWakeGuardServer({
+    dataDir: TEST_DATA_DIR,
+    hubPort,
+    env: {},
+    logger: { log() {}, warn() {}, error() {} }
+  });
+  await new Promise(r => wgSrv.listen(0, '127.0.0.1', r));
+  const wakePort = wgSrv.address().port;
+
   try {
-    // 制造同名目录冲突触发 Fail-Closed
-    fs.mkdirSync(path.join(tmpDir, 'auth-token'));
+    // 清空内存缓存并破坏口令文件，使真实 Hub 和 Wake Guard 同时进入 Fail-Closed
+    fs.writeFileSync(tokenFile, 'off\n', 'utf8');
+    await fetch(`http://127.0.0.1:${hubPort}/api/health`);
+    await fetch(`http://127.0.0.1:${wakePort}/api/wake-health`);
+    fs.writeFileSync(tokenFile, '', 'utf8');
+
+    const rawHubHealth = await (await fetch(`http://127.0.0.1:${hubPort}/api/health`)).json();
+    assert.equal(rawHubHealth.authError, true);
+
     const report = await runDoctorDiagnostics({
-      dataDir: tmpDir,
-      port: 8899,
-      wakePort: 8898,
-      env: {},
-      httpProbe: async (url) => {
-        if (url === 'http://127.0.0.1:8899/api/health') {
-          return { ok: true, status: 200, latencyMs: 2, json: { ok: true, version: '4.2.0', failClosed: true } };
-        }
-        if (url === 'http://127.0.0.1:8899/api/status') {
-          return { ok: true, status: 503, latencyMs: 2, json: { ok: false, failClosed: true } };
-        }
-        return { ok: false, status: 0, error: 'ECONNREFUSED' };
-      }
+      dataDir: TEST_DATA_DIR,
+      port: hubPort,
+      wakePort,
+      healthPort: 59998,
+      env: {}
     });
 
     assert.equal(report.auth.failClosed, true);
-    assert.ok(report.summary.fail >= 2);
-    const txt = formatDoctorReport(report);
-    assert.match(txt, /\[FAIL\]/);
-    assert.match(txt, /Fail-Closed/);
+    assert.equal(report.live.failClosed, true, '必须从真实 /api/health.authError 识别出 Fail-Closed');
+    assert.equal(report.checks.find(c => c.name === '本机 Desk Hub 服务').status, 'FAIL');
+    assert.equal(report.checks.find(c => c.name === 'Wake Guard 唤醒守护').status, 'FAIL');
+    assert.equal(report.checks.find(c => c.name === '本机接口鉴权自洽性').status, 'FAIL');
+    assert.ok(report.summary.fail >= 4);
   } finally {
-    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (_) {}
+    await new Promise(r => wgSrv.close(r));
+    await new Promise(r => hubSrv.close(r));
   }
 });

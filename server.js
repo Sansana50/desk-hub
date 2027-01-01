@@ -30,7 +30,7 @@ const {
   isSafeAppTarget,
   guardCustomActionsWrite,
   writeJsonAtomicSync,
-  readJsonBody
+  readBodyOrReject
 } = require('./src/security');
 const {
   DEFAULT_UI_CONFIG,
@@ -1232,6 +1232,10 @@ const MIME = {
   '.ico': 'image/x-icon'
 };
 
+function readBody(req, res, opts) {
+  return readBodyOrReject(req, res, { sendJson, ...opts });
+}
+
 function createDeskHubServer() {
   return http.createServer(async (req, res) => {
     try {
@@ -1300,9 +1304,8 @@ function createDeskHubServer() {
           msg: '仅允许本机安全请求或已认证设备启用访问口令'
         });
       }
-      const body = await readJsonBody(req, 4096, 5000);
-      if (body.__tooLarge) return sendJson(res, 413, { ok: false, msg: '请求体过大' });
-      if (body.__timeout) return sendJson(res, 408, { ok: false, msg: '请求体读取超时' });
+      const body = await readBody(req, res, { maxBytes: 4096, timeoutMs: 5000 });
+      if (!body) return;
       const wantsRotate = !!(body && body.rotate);
       // 轮换全局口令 (rotate: true) 严格限定仅本机安全回环可操作（已有口令时同时需通过常规认证，防止远程配对设备踢掉全网设备）
       if (wantsRotate && !safeLocal) {
@@ -1317,13 +1320,10 @@ function createDeskHubServer() {
         return sendJson(res, 400, { ok: false, msg: enabled.msg });
       }
       state.authRequired = true;
-      // 轮换口令或首次由无口令切换为有口令保护时，立即踢掉存量 SSE 连接（不再向将被驱逐的旧流广播）
-      let kickedSseClients = 0;
-      if (wantsRotate || (!hasActiveToken && !enabled.alreadyEnabled)) {
-        kickedSseClients = closeAllSseClients();
-      } else {
-        broadcastSse('config', { uiConfig: appConfig.ui, authRequired: true });
-      }
+      // 轮换口令或首次由无口令切换为有口令保护时，立即踢掉存量 SSE 连接（口令无变化时静默，不发多余广播）
+      const kickedSseClients = (wantsRotate || (!hasActiveToken && !enabled.alreadyEnabled))
+        ? closeAllSseClients()
+        : 0;
       return sendJson(res, 200, {
         ok: true,
         token: enabled.token,
@@ -1420,10 +1420,8 @@ function createDeskHubServer() {
       return sendJson(res, 200, { ok: true, ui: appConfig.ui, authRequired: !!expectedTok });
     }
     if (urlPath === '/api/config' && req.method === 'POST') {
-      const body = await readJsonBody(req);
-      if (body.__tooLarge) {
-        return sendJson(res, 413, { ok: false, msg: '配置请求体超出大小限制' });
-      }
+      const body = await readBody(req, res, { tooLargeMsg: '配置请求体超出大小限制' });
+      if (!body) return;
       const candidateUi = normalizeUiConfig({ ...appConfig.ui, ...(body.ui || body) });
       const guarded = guardCustomActionsWrite(candidateUi.customActions, appConfig.ui.customActions, {
         isLoopback: isSafeLoopbackBypass(req, remoteIp),
@@ -1442,8 +1440,8 @@ function createDeskHubServer() {
     }
 
     if (urlPath === '/api/weather/city' && req.method === 'POST') {
-      const body = await readJsonBody(req);
-      if (body.__tooLarge) return sendJson(res, 413, { ok: false, msg: '请求体过大' });
+      const body = await readBody(req, res);
+      if (!body) return;
       if (body.auto) {
         appConfig.weather = { auto: true, city: '', lat: null, lon: null };
         saveConfig(appConfig);
@@ -1503,8 +1501,8 @@ function createDeskHubServer() {
     if (urlPath === '/api/notify' && (req.method === 'POST' || req.method === 'GET')) {
       let payload = {};
       if (req.method === 'POST') {
-        payload = await readJsonBody(req);
-        if (payload.__tooLarge) return sendJson(res, 413, { ok: false, msg: '通知内容超出上限' });
+        payload = await readBody(req, res, { tooLargeMsg: '通知内容超出上限' });
+        if (!payload) return;
       } else {
         for (const [k, v] of parsedUrl.searchParams.entries()) payload[k] = v;
       }
@@ -1518,8 +1516,8 @@ function createDeskHubServer() {
     }
 
     if (urlPath === '/api/clipboard' && req.method === 'POST') {
-      const body = await readJsonBody(req, 256 * 1024);
-      if (body.__tooLarge) return sendJson(res, 413, { ok: false, msg: '剪贴板文本超出 256KB 上限' });
+      const body = await readBody(req, res, { maxBytes: 256 * 1024, tooLargeMsg: '剪贴板文本超出 256KB 上限' });
+      if (!body) return;
       const r = await hostPlatform.setClipboard(body.text || '');
       return sendJson(res, 200, { ok: r.ok, msg: r.msg });
     }
@@ -1529,8 +1527,8 @@ function createDeskHubServer() {
     }
 
     if (urlPath === '/api/extensions' && req.method === 'POST') {
-      const body = await readJsonBody(req);
-      if (body.__tooLarge) return sendJson(res, 413, { ok: false, msg: '请求体过大' });
+      const body = await readBody(req, res);
+      if (!body) return;
       const patch = body.extensions && typeof body.extensions === 'object' ? body.extensions : body;
       appConfig.extensions = normalizeExtensions({ ...appConfig.extensions, ...patch });
       state.extensions = appConfig.extensions;
@@ -1550,8 +1548,8 @@ function createDeskHubServer() {
       if (appConfig.extensions && appConfig.extensions.lifeMemory === false) {
         return sendJson(res, 503, { ok: false, disabled: true, msg: '共享生活记忆拓展已关闭' });
       }
-      const body = await readJsonBody(req);
-      if (body.__tooLarge) return sendJson(res, 413, { ok: false, msg: '请求体过大' });
+      const body = await readBody(req, res);
+      if (!body) return;
       const result = appendDeskMemoryNote(body.text || body.content || '', body.file || 'memo.md');
       return sendJson(res, result.ok ? 200 : 400, result);
     }
@@ -1576,21 +1574,21 @@ function createDeskHubServer() {
     }
 
     if (urlPath === '/api/notes' && req.method === 'POST') {
-      const body = await readJsonBody(req, 128 * 1024);
-      if (body.__tooLarge) return sendJson(res, 413, { ok: false, msg: '便签内容超出上限' });
+      const body = await readBody(req, res, { maxBytes: 128 * 1024, tooLargeMsg: '便签内容超出上限' });
+      if (!body) return;
       return sendJson(res, 200, writeNotes(body.text || ''));
     }
 
     if (urlPath === '/api/action' && req.method === 'POST') {
-      const body = await readJsonBody(req);
-      if (body.__tooLarge) return sendJson(res, 413, { ok: false, msg: '请求体过大' });
+      const body = await readBody(req, res);
+      if (!body) return;
       const result = await handleAction(body.action);
       return sendJson(res, result.ok ? 200 : 400, result);
     }
 
     if (urlPath === '/api/custom-action' && req.method === 'POST') {
-      const body = await readJsonBody(req);
-      if (body.__tooLarge) return sendJson(res, 413, { ok: false, msg: '请求体过大' });
+      const body = await readBody(req, res);
+      if (!body) return;
       const result = await executeCustomAction(String(body.id || ''));
       return sendJson(res, result.ok ? 200 : 400, result);
     }

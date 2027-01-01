@@ -602,10 +602,11 @@ function writeJsonAtomicSync(filePath, data) {
 }
 
 /**
- * 安全流式读取 HTTP 请求体（Buffer 拼接避免跨 TCP 分包的 UTF-8 多字节字符乱码，
- * 支持体积上限、提前断连 aborted/close 清理与读取超时兜底，防止协程永久悬空）
+ * 带外状态信封流式读取 HTTP 请求体（Buffer 拼接防 UTF-8 分包乱码，
+ * 返回 { ok, body, error: null | 'too_large' | 'timeout' | 'aborted' | 'error' }，
+ * 彻底消除带内 __tooLarge/__timeout 命名空间污染，并在异常/超时/断连时自动清理监听器）。
  */
-function readJsonBody(req, maxBytes = 64 * 1024, timeoutMs = 10000) {
+function readJsonBodyResult(req, maxBytes = 64 * 1024, timeoutMs = 10000) {
   return new Promise((resolve) => {
     const chunks = [];
     let total = 0;
@@ -627,11 +628,11 @@ function readJsonBody(req, maxBytes = 64 * 1024, timeoutMs = 10000) {
       }
     }
 
-    function done(val) {
+    function done(result) {
       if (settled) return;
       settled = true;
       cleanupListeners();
-      resolve(val);
+      resolve(result);
     }
 
     function onData(chunk) {
@@ -647,42 +648,45 @@ function readJsonBody(req, maxBytes = 64 * 1024, timeoutMs = 10000) {
     }
 
     function onEnd() {
-      if (tooLarge) return done({ __tooLarge: true });
-      if (!chunks.length) return done({});
+      if (tooLarge) return done({ ok: false, body: {}, error: 'too_large' });
+      if (!chunks.length) return done({ ok: true, body: {}, error: null });
       const raw = Buffer.concat(chunks).toString('utf8');
-      if (!raw.trim()) return done({});
+      if (!raw.trim()) return done({ ok: true, body: {}, error: null });
       try {
         const parsed = JSON.parse(raw);
-        return done(parsed && typeof parsed === 'object' ? parsed : { body: String(parsed) });
+        const body = (parsed && typeof parsed === 'object' && !Array.isArray(parsed))
+          ? parsed
+          : { body: String(parsed) };
+        return done({ ok: true, body, error: null });
       } catch (_) {
         const params = new URLSearchParams(raw);
         if (params.has('title') || params.has('content') || params.has('msg') || params.has('body') || params.has('text') || params.has('source')) {
           const obj = {};
           for (const [k, v] of params.entries()) obj[k] = v;
-          return done(obj);
+          return done({ ok: true, body: obj, error: null });
         }
-        return done({ body: raw.slice(0, 2000) });
+        return done({ ok: true, body: { body: raw.slice(0, 2000) }, error: null });
       }
     }
 
     function onError() {
-      done({});
+      done({ ok: false, body: {}, error: 'error' });
     }
 
     function onAborted() {
-      done({ __aborted: true });
+      done({ ok: false, body: {}, error: 'aborted' });
     }
 
     function onClose() {
       if (!settled && !req.complete) {
-        done({ __aborted: true });
+        done({ ok: false, body: {}, error: 'aborted' });
       }
     }
 
     const parsedTimeout = Number(timeoutMs);
     if (Number.isFinite(parsedTimeout) && parsedTimeout > 0) {
       timer = setTimeout(() => {
-        done({ __timeout: true });
+        done({ ok: false, body: {}, error: 'timeout' });
       }, parsedTimeout);
       if (typeof timer.unref === 'function') timer.unref();
     }
@@ -693,6 +697,56 @@ function readJsonBody(req, maxBytes = 64 * 1024, timeoutMs = 10000) {
     req.on('aborted', onAborted);
     req.on('close', onClose);
   });
+}
+
+/**
+ * 路由层统一请求体读取与异常拦截助手：
+ * 遇到超限(413) / 超时(408) / 半途断连或流错误(400/静默结束) 时立即响应并返回 null，
+ * 杜绝业务写路由在连接异常时带着空对象执行副作用（如清空剪贴板、覆盖配置）。
+ */
+async function readBodyOrReject(req, res, {
+  maxBytes = 64 * 1024,
+  timeoutMs = 10000,
+  tooLargeMsg = '请求体过大',
+  timeoutMsg = '请求体读取超时',
+  abortedMsg = '请求连接已中断或读取失败',
+  sendJson
+} = {}) {
+  const r = await readJsonBodyResult(req, maxBytes, timeoutMs);
+  if (r.ok) return r.body;
+  if (res && !res.writableEnded && !res.destroyed) {
+    const emit = typeof sendJson === 'function'
+      ? sendJson
+      : (resp, code, obj) => {
+          const buf = Buffer.from(JSON.stringify(obj), 'utf8');
+          resp.writeHead(code, {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Cache-Control': 'no-store',
+            'Content-Length': buf.length
+          });
+          resp.end(buf);
+        };
+    if (r.error === 'too_large') {
+      emit(res, 413, { ok: false, msg: tooLargeMsg });
+    } else if (r.error === 'timeout') {
+      emit(res, 408, { ok: false, msg: timeoutMsg });
+    } else {
+      emit(res, 400, { ok: false, aborted: r.error === 'aborted', msg: abortedMsg });
+    }
+  }
+  return null;
+}
+
+/**
+ * 兼容旧调用方的请求体读取封装（推荐服务端路由统一改用 readBodyOrReject / readJsonBodyResult）
+ */
+async function readJsonBody(req, maxBytes = 64 * 1024, timeoutMs = 10000) {
+  const r = await readJsonBodyResult(req, maxBytes, timeoutMs);
+  if (r.ok) return r.body;
+  if (r.error === 'too_large') return { __tooLarge: true };
+  if (r.error === 'timeout') return { __timeout: true };
+  if (r.error === 'aborted') return { __aborted: true };
+  return { __error: true };
 }
 
 module.exports = {
@@ -715,5 +769,7 @@ module.exports = {
   isSafeAppTarget,
   guardCustomActionsWrite,
   writeJsonAtomicSync,
+  readJsonBodyResult,
+  readBodyOrReject,
   readJsonBody
 };
