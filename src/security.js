@@ -738,7 +738,8 @@ async function readBodyOrReject(req, res, {
 }
 
 /**
- * 兼容旧调用方的请求体读取封装（推荐服务端路由统一改用 readBodyOrReject / readJsonBodyResult）
+ * @deprecated 请勿在服务端新路由中使用（带内哨兵仅保留给历史单测兼容）；
+ * 服务端 HTTP 路由请统一使用 `readBodyOrReject` 或带外信封 `readJsonBodyResult`。
  */
 async function readJsonBody(req, maxBytes = 64 * 1024, timeoutMs = 10000) {
   const r = await readJsonBodyResult(req, maxBytes, timeoutMs);
