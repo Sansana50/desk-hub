@@ -42,7 +42,7 @@ function collectNetworkEndpoints(port) {
 /**
  * 原生 http/https 直连探活（不受系统 HTTP_PROXY 代理劫持影响，并限制最大响应体）
  */
-function defaultHttpProbe(urlStr, { timeoutMs = 2000, headers = {}, ca = null } = {}) {
+function defaultHttpProbe(urlStr, { timeoutMs = 2000, headers = {}, ca = null, certFingerprint256 = '' } = {}) {
   return new Promise((resolve) => {
     const t0 = Date.now();
     let parsed;
@@ -69,6 +69,15 @@ function defaultHttpProbe(urlStr, { timeoutMs = 2000, headers = {}, ca = null } 
     if (parsed.protocol === 'https:' && ca) {
       reqOpts.ca = ca;
       reqOpts.rejectUnauthorized = true;
+      // 本机 127.0.0.1 探活若服务端使用域名 SAN 证书，按精确叶证书 SHA-256 指纹核验以防域名误报同时杜绝 MITM
+      if (certFingerprint256) {
+        const expectedFp = String(certFingerprint256).trim().toUpperCase();
+        reqOpts.checkServerIdentity = (_host, cert) => {
+          const actualFp = String((cert && cert.fingerprint256) || '').trim().toUpperCase();
+          if (actualFp && actualFp === expectedFp) return undefined;
+          return new Error(`TLS peer certificate fingerprint mismatch (expected ${expectedFp})`);
+        };
+      }
     }
     const req = mod.request(reqOpts, (res) => {
       const chunks = [];
@@ -269,6 +278,7 @@ async function probeLocalServiceAndAuth({
   port,
   scheme = 'http',
   ca = null,
+  certFingerprint256 = '',
   dataDir,
   tokenHeaderName,
   resolvedToken,
@@ -279,7 +289,7 @@ async function probeLocalServiceAndAuth({
 }) {
   const checks = [];
   const proto = scheme === 'https' ? 'https' : 'http';
-  const probeOpts = ca ? { timeoutMs: 2000, ca } : { timeoutMs: 2000 };
+  const probeOpts = ca ? { timeoutMs: 2000, ca, certFingerprint256 } : { timeoutMs: 2000 };
   const healthRes = await httpProbe(`${proto}://127.0.0.1:${port}/api/health`, probeOpts);
   if (!healthRes.ok || healthRes.status !== 200 || !healthRes.json) {
     checks.push({

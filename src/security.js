@@ -10,11 +10,27 @@ const path = require('path');
 const crypto = require('crypto');
 
 /**
+ * 统一归一化远端 IP（剥离 ::ffff: 与 IPv6 zone-id，并将十六进制 IPv4-mapped IPv6 解码为点分 IPv4）
+ */
+function normalizeRemoteIp(rawIp) {
+  if (!rawIp) return '';
+  const raw = String(rawIp).trim();
+  if (!raw) return '';
+  let ip = raw.replace(/^::ffff:/i, '').replace(/%.*$/, '').toLowerCase();
+  const hexMapped = ip.match(/^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i);
+  if (/^::ffff:/i.test(raw) && hexMapped) {
+    const hi = parseInt(hexMapped[1], 16);
+    const lo = parseInt(hexMapped[2], 16);
+    ip = `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
+  }
+  return ip;
+}
+
+/**
  * 判断来源 IP 是否为本机回环地址
  */
 function isLoopbackIP(rawIp) {
-  if (!rawIp) return false;
-  const ip = String(rawIp).trim().replace(/^::ffff:/i, '').toLowerCase();
+  const ip = normalizeRemoteIp(rawIp);
   return ip === '127.0.0.1' || ip === '::1' || ip === 'localhost';
 }
 
@@ -22,17 +38,8 @@ function isLoopbackIP(rawIp) {
  * 仅放行本机回环、RFC1918 IPv4 私网、Tailscale CGNAT (100.64.0.0/10) 及 IPv6 本地私网 (ULA/Link-Local)
  */
 function isAllowedIP(rawIp) {
-  if (!rawIp) return false;
-  const raw = String(rawIp).trim();
-  if (!raw) return false;
-  let ip = raw.replace(/^::ffff:/i, '').replace(/%.*$/, '').toLowerCase();
-  // 与 normalizeUrlHostname 对齐：将十六进制 IPv4-mapped IPv6（如 ::ffff:c0a8:0101）解码为点分 IPv4
-  const hexMapped = ip.match(/^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i);
-  if (/^::ffff:/i.test(raw) && hexMapped) {
-    const hi = parseInt(hexMapped[1], 16);
-    const lo = parseInt(hexMapped[2], 16);
-    ip = `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
-  }
+  const ip = normalizeRemoteIp(rawIp);
+  if (!ip) return false;
   if (ip === '127.0.0.1' || ip === '::1' || ip === 'localhost') return true;
 
   // IPv6 ULA (fc00::/7 -> fc00..fdff) 与 Link-Local (fe80::/10)
@@ -157,31 +164,42 @@ function createAuthTokenManager({
     return null;
   }
 
+  let cachedFileSig = '';
+  let cachedFileState = null;
+
   function readFileState() {
-    let exists = false;
+    let stat = null;
     try {
-      exists = fs.existsSync(tokenFile);
-    } catch (_) {
-      exists = true;
+      stat = fs.statSync(tokenFile);
+    } catch (err) {
+      if (err && err.code === 'ENOENT') {
+        cachedFileSig = '';
+        cachedFileState = null;
+        if (observedFileToken && lastKnownFileToken) {
+          warnThrottled(`[DeskSecurity] 检测到持久化口令文件缺失 (${tokenFile})，继续保持内存缓存口令保护（拒绝降级为无认证）`);
+          return {
+            token: lastKnownFileToken,
+            source: 'file-cached',
+            disabled: false,
+            failClosed: false,
+            warning: 'auth-token-missing-using-cache'
+          };
+        }
+        return null;
+      }
+      stat = null;
     }
 
-    if (!exists) {
-      if (observedFileToken && lastKnownFileToken) {
-        warnThrottled(`[DeskSecurity] 检测到持久化口令文件缺失 (${tokenFile})，继续保持内存缓存口令保护（拒绝降级为无认证）`);
-        return {
-          token: lastKnownFileToken,
-          source: 'file-cached',
-          disabled: false,
-          failClosed: false,
-          warning: 'auth-token-missing-using-cache'
-        };
-      }
-      return null;
+    const sig = stat && stat.isFile() ? `${stat.mtimeMs}:${stat.size}` : '';
+    if (sig && sig === cachedFileSig && cachedFileState) {
+      return cachedFileState;
     }
 
     try {
       const raw = fs.readFileSync(tokenFile, 'utf8').trim();
       if (!raw) {
+        cachedFileSig = '';
+        cachedFileState = null;
         if (observedFileToken && lastKnownFileToken) {
           warnThrottled(`[DeskSecurity] 口令文件意外为空 (${tokenFile})，已继续沿用内存缓存口令保护`);
           return {
@@ -205,13 +223,19 @@ function createAuthTokenManager({
         observedFileToken = false;
         lastKnownFileToken = '';
         initWriteFailed = false;
-        return { token: '', source: 'file-disabled', disabled: true, failClosed: false };
+        const stObj = { token: '', source: 'file-disabled', disabled: true, failClosed: false };
+        if (sig) { cachedFileSig = sig; cachedFileState = stObj; }
+        return stObj;
       }
       observedFileToken = true;
       lastKnownFileToken = raw;
       initWriteFailed = false;
-      return { token: raw, source: 'file', disabled: false, failClosed: false };
+      const stObj = { token: raw, source: 'file', disabled: false, failClosed: false };
+      if (sig) { cachedFileSig = sig; cachedFileState = stObj; }
+      return stObj;
     } catch (err) {
+      cachedFileSig = '';
+      cachedFileState = null;
       const errMsg = err && err.message ? err.message : String(err);
       if (observedFileToken && lastKnownFileToken) {
         warnThrottled(`[DeskSecurity] 读取口令文件失败 (${errMsg})，已沿用内存缓存口令防止瞬时锁导致裸奔`);
@@ -395,7 +419,14 @@ function isLoopbackTokenRequired(envKeys = ['DESK_REQUIRE_LOOPBACK_TOKEN'], envO
 function isRequestAuthorized(req, parsedUrl, expectedToken, options = {}) {
   if (options && options.failClosed) return false;
   const token = String(expectedToken || '').trim();
-  if (!token) return !!(options && options.allowUnauthenticated === true);
+  if (!token) {
+    if (options && options.allowUnauthenticated === true) return true;
+    // 存量未配口令且非显式 off 时：仅允许本机安全回环豁免（便于本机管理与一键启用口令），局域网严格 Fail-Closed 拒绝
+    if (options && options.allowLoopbackBypass && isSafeLoopbackBypass(req, options.remoteIp)) {
+      return true;
+    }
+    return false;
+  }
   const headers = (req && req.headers) || {};
   const candidates = [];
   if (options && options.acceptSensorHeader && headers['x-desksensor-token']) {
@@ -463,7 +494,7 @@ function createRateLimiter({
   }
 
   function check(rawKey, limitOverride) {
-    const key = String(rawKey || 'unknown').trim().replace(/^::ffff:/i, '') || 'unknown';
+    const key = normalizeRemoteIp(rawKey) || String(rawKey || 'unknown').trim() || 'unknown';
     const limit = Number.isFinite(Number(limitOverride)) && Number(limitOverride) > 0 ? Number(limitOverride) : max;
     const now = nowFn();
     const cutoff = now - windowMs;

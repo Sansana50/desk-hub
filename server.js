@@ -105,7 +105,7 @@ function getAuthToken() {
 
 function isReqAuthorizedForHub(req, parsedUrl, remoteIp, expectedTok, authState) {
   const allowLoopbackBypass = !isLoopbackTokenRequired(['DESK_REQUIRE_LOOPBACK_TOKEN', 'DESK_HUB_REQUIRE_LOOPBACK_TOKEN']);
-  const allowUnauthenticated = !!(authState && !authState.failClosed && !expectedTok && (authState.disabled || authState.source === 'legacy-open'));
+  const allowUnauthenticated = !!(authState && !authState.failClosed && !expectedTok && authState.disabled);
   return isRequestAuthorized(req, parsedUrl, expectedTok, {
     remoteIp,
     allowLoopbackBypass,
