@@ -556,6 +556,7 @@ function isBlockedMetadataOrLinkLocalHost(rawHost) {
   const aliyunMeta = [100, 100, 100, 200].join('.');
   if (host === 'metadata.google.internal' || host === 'metadata' || host === aliyunMeta || host === 'fd00:ec2::254') return true;
   if (host.startsWith('169.254.')) return true;
+  // RFC 4291: IPv6 组内仅省略前导零不省略尾零，fe80::/10 首组范围为 0xfe80-0xfebf（恒为 4 位十六进制；fe8::1 实为 0x0fe8 不属链路本地）
   if (/^fe[89ab][0-9a-f]:/i.test(host)) return true;
   return false;
 }

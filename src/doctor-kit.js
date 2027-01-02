@@ -42,7 +42,7 @@ function collectNetworkEndpoints(port) {
 /**
  * 原生 http/https 直连探活（不受系统 HTTP_PROXY 代理劫持影响，并限制最大响应体）
  */
-function defaultHttpProbe(urlStr, { timeoutMs = 2000, headers = {} } = {}) {
+function defaultHttpProbe(urlStr, { timeoutMs = 2000, headers = {}, ca = null } = {}) {
   return new Promise((resolve) => {
     const t0 = Date.now();
     let parsed;
@@ -58,14 +58,19 @@ function defaultHttpProbe(urlStr, { timeoutMs = 2000, headers = {} } = {}) {
       settled = true;
       resolve(val);
     };
-    const req = mod.request({
+    const reqOpts = {
       hostname: String(parsed.hostname || '').replace(/^\[|\]$/g, ''),
       port: parsed.port || (parsed.protocol === 'https:' ? 443 : 80),
       path: `${parsed.pathname}${parsed.search}`,
       method: 'GET',
       headers,
       timeout: timeoutMs
-    }, (res) => {
+    };
+    if (parsed.protocol === 'https:' && ca) {
+      reqOpts.ca = ca;
+      reqOpts.rejectUnauthorized = true;
+    }
+    const req = mod.request(reqOpts, (res) => {
       const chunks = [];
       let total = 0;
       res.on('data', (c) => {
@@ -262,6 +267,8 @@ function checkSharedManifest(rootDir, {
 async function probeLocalServiceAndAuth({
   serviceLabel,
   port,
+  scheme = 'http',
+  ca = null,
   dataDir,
   tokenHeaderName,
   resolvedToken,
@@ -271,12 +278,14 @@ async function probeLocalServiceAndAuth({
   formatLiveDetail
 }) {
   const checks = [];
-  const healthRes = await httpProbe(`http://127.0.0.1:${port}/api/health`, { timeoutMs: 2000 });
+  const proto = scheme === 'https' ? 'https' : 'http';
+  const probeOpts = ca ? { timeoutMs: 2000, ca } : { timeoutMs: 2000 };
+  const healthRes = await httpProbe(`${proto}://127.0.0.1:${port}/api/health`, probeOpts);
   if (!healthRes.ok || healthRes.status !== 200 || !healthRes.json) {
     checks.push({
       name: `本机 ${serviceLabel} 服务`,
       status: 'WARN',
-      detail: `127.0.0.1:${port} 当前未响应 (${healthRes.error || `HTTP ${healthRes.status}`})`,
+      detail: `${proto}://127.0.0.1:${port} 当前未响应 (${healthRes.error || `HTTP ${healthRes.status}`})`,
       fix: startHint
     });
     return { live: null, checks };
@@ -303,7 +312,7 @@ async function probeLocalServiceAndAuth({
   });
 
   const headers = resolvedToken ? { [tokenHeaderName]: resolvedToken } : {};
-  const statusRes = await httpProbe(`http://127.0.0.1:${port}/api/status`, { timeoutMs: 2000, headers });
+  const statusRes = await httpProbe(`${proto}://127.0.0.1:${port}/api/status`, { ...probeOpts, headers });
   if (statusRes.ok && statusRes.status === 200) {
     checks.push({ name: '本机接口鉴权自洽性', status: 'PASS', detail: '/api/status 校验通过 (200)' });
   } else if (statusRes.status === 503 && statusRes.json && (statusRes.json.failClosed || statusRes.json.authError)) {
