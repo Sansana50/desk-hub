@@ -10,7 +10,7 @@
     "public/app.js": "ccc2a6b451d0df47b2caa4f93abd50d2f962ed8b3fc03eba3c96c6b76102593a",
     "public/style.css": "d7b1ef1e8c42837331b6699ece10a7988b2f74549d696044227eae3c9ab2b857",
     "public/highlight-card.css": "3ddd0dcb5a559ad46041cc4b8066588c6dbf04155a3289d07668f71513b27c2e",
-    "src/security.js": "1b3e1263fe46c24ef34bf1e27e1028f1ac1cb6aa0ecdfde38862fa488a87581b",
+    "src/security.js": "4c8b750709750d313f4da6a41470b9db6274e18b9ef60cdf2f184129687bc146",
     "src/outbound-fetch.js": "f41b16cbb6fb2d900ccd7fd7be66bb3c51a0eccae2e1d4ccd039569abcdfd682",
     "src/doctor-kit.js": "a0a1c3cb95f190ed9da6d429827aae0414e8f19115a71ff054d7b2086d85c08a",
     "src/config-schema.js": "8c4427fa34f0e4a79ed44a0595fa86051a037d795fe2e9a01850cddba930af41",

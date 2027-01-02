@@ -192,7 +192,7 @@ function createAuthTokenManager({
 
     const sig = stat && stat.isFile() ? `${stat.mtimeMs}:${stat.size}` : '';
     if (sig && sig === cachedFileSig && cachedFileState) {
-      return cachedFileState;
+      return { ...cachedFileState };
     }
 
     try {
@@ -328,6 +328,8 @@ function createAuthTokenManager({
     observedFileToken = true;
     lastKnownFileToken = tok;
     initWriteFailed = false;
+    cachedFileSig = '';
+    cachedFileState = null;
     return { ok: true, token: tok, source: 'file' };
   }
 
