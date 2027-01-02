@@ -25,7 +25,14 @@ function isAllowedIP(rawIp) {
   if (!rawIp) return false;
   const raw = String(rawIp).trim();
   if (!raw) return false;
-  const ip = raw.replace(/^::ffff:/i, '').replace(/%.*$/, '').toLowerCase();
+  let ip = raw.replace(/^::ffff:/i, '').replace(/%.*$/, '').toLowerCase();
+  // 与 normalizeUrlHostname 对齐：将十六进制 IPv4-mapped IPv6（如 ::ffff:c0a8:0101）解码为点分 IPv4
+  const hexMapped = ip.match(/^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i);
+  if (/^::ffff:/i.test(raw) && hexMapped) {
+    const hi = parseInt(hexMapped[1], 16);
+    const lo = parseInt(hexMapped[2], 16);
+    ip = `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
+  }
   if (ip === '127.0.0.1' || ip === '::1' || ip === 'localhost') return true;
 
   // IPv6 ULA (fc00::/7 -> fc00..fdff) 与 Link-Local (fe80::/10)
