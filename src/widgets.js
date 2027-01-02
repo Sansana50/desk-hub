@@ -105,9 +105,16 @@ function createWidgetFetcher({
           redirect: 'error',
           headers: { 'Accept': 'application/json, text/plain;q=0.8', 'User-Agent': 'DeskHub-Widget/3.8' }
         });
-        if (!r.ok) throw new Error('HTTP ' + r.status);
+        const closeResp = () => {
+          if (r && typeof r.destroy === 'function') {
+            try { r.destroy(); } catch (_) {}
+          } else if (r && r.body && typeof r.body.cancel === 'function') {
+            try { r.body.cancel().catch(() => {}); } catch (_) {}
+          }
+        };
+        if (!r.ok) { closeResp(); throw new Error('HTTP ' + r.status); }
         const contentLen = parseInt((r.headers && r.headers.get && r.headers.get('content-length')) || '0', 10);
-        if (Number.isFinite(contentLen) && contentLen > maxResponseBytes) throw new Error('响应体积过大');
+        if (Number.isFinite(contentLen) && contentLen > maxResponseBytes) { closeResp(); throw new Error('响应体积过大'); }
         const text = await r.text();
         if (text.length > maxResponseBytes) throw new Error('响应体积过大');
         let val = null;

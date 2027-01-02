@@ -520,7 +520,7 @@ function isBlockedMetadataOrLinkLocalHost(rawHost) {
   const host = normalizeUrlHostname(rawHost);
   if (!host || host === '0.0.0.0' || host === '::') return true;
   const aliyunMeta = [100, 100, 100, 200].join('.');
-  if (host === 'metadata.google.internal' || host === 'metadata' || host === aliyunMeta) return true;
+  if (host === 'metadata.google.internal' || host === 'metadata' || host === aliyunMeta || host === 'fd00:ec2::254') return true;
   if (host.startsWith('169.254.')) return true;
   if (/^fe[89ab][0-9a-f]:/i.test(host)) return true;
   return false;
