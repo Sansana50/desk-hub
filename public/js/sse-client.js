@@ -39,7 +39,12 @@
           signal: ctrl ? ctrl.signal : undefined
         });
         if (!resp || !resp.ok || !resp.body || typeof resp.body.getReader !== 'function') {
-          notifyError(new Error(`SSE HTTP ${resp ? resp.status : 0}`));
+          if (resp && resp.body && typeof resp.body.cancel === 'function') {
+            try { resp.body.cancel().catch(() => {}); } catch (_) {}
+          }
+          const err = new Error(`SSE HTTP ${resp ? resp.status : 0}`);
+          err.status = resp ? resp.status : 0;
+          notifyError(err);
           return;
         }
         const reader = resp.body.getReader();

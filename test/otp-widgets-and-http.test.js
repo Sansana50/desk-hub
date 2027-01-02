@@ -147,9 +147,15 @@ test('Desk Hub HTTP Server 集成测试：健康检查、Token 鉴权、SSE 总�
       })).status, 200, `认证 GET ${okPath} 应返回 200`);
     }
 
-    // 3. 携带口令 SSE 正常握手，且新通知推送后立即可查
+    // 3. 服务端默认拒绝 ?token= 查询串 SSE（401），仅允许请求头认证建立 SSE
+    const sseQueryReject = await fetch(`${base}/api/stream?token=unit-test-hub-token`);
+    assert.equal(sseQueryReject.status, 401, 'SSE 查询串 ?token= 必须被服务端拒绝 (401)');
+
     const c = new AbortController();
-    const sseRes = await fetch(`${base}/api/stream?token=unit-test-hub-token`, { signal: c.signal });
+    const sseRes = await fetch(`${base}/api/stream`, {
+      headers: { 'X-DeskHub-Token': 'unit-test-hub-token' },
+      signal: c.signal
+    });
     assert.equal(sseRes.status, 200);
     assert.match(String(sseRes.headers.get('content-type')), /text\/event-stream/);
     c.abort();
@@ -503,7 +509,7 @@ test('Desk Hub 端到端安全闭环：口令轮换踢断存量 SSE、旧口令 
     let closed = false;
     let onCloseResolve = null;
     const closedPromise = new Promise(r => { onCloseResolve = r; });
-    const req = http.get(`${base}/api/stream?token=${encodeURIComponent(tok)}`, (res) => {
+    const req = http.get(`${base}/api/stream`, { headers: { 'X-DeskHub-Token': tok } }, (res) => {
       if (res.statusCode !== 200) {
         req.destroy();
         return resolve({ statusCode: res.statusCode, req, closedPromise });

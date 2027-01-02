@@ -8,7 +8,7 @@
 [![Version](https://img.shields.io/badge/version-4.2.0-38bdf8?style=flat-square)](./CHANGELOG.md)
 [![Desk Hub CI](https://github.com/Sansana50/desk-hub/actions/workflows/ci.yml/badge.svg)](https://github.com/Sansana50/desk-hub/actions/workflows/ci.yml)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-34d399?style=flat-square)](#项目结构)
-[![Node.js](https://img.shields.io/badge/node-%3E%3D18.0.0-818cf8?style=flat-square)](#快速开始)
+[![Node.js](https://img.shields.io/badge/node-%3E%3D20.0.0-818cf8?style=flat-square)](#快速开始)
 [![Platform](https://img.shields.io/badge/host-Windows%20%7C%20macOS%20%7C%20Linux-60a5fa?style=flat-square)](#快速开始)
 [![License: MIT](https://img.shields.io/badge/license-MIT-f5b942?style=flat-square)](./LICENSE)
 
@@ -201,7 +201,7 @@ desk-hub/
 ├── qr.js                   # 零依赖 QR Code 编码器（与 desk-core 单源同步）
 ├── *.bat                   # 根目录 6 个 Windows 一键入口（tray/start/stop/firewall/startup）
 ├── scripts/                # doctor.js 诊断、verify-shared-ui.js 校验、scripts/win/ 内部运维脚本
-├── shared-ui.manifest.json # 10 个共享模块的 SHA-256 真相源清单（由 desk-core 同步）
+├── shared-ui.manifest.json # 15 个共享模块的 SHA-256 真相源清单（由 desk-core 同步，含 outbound-fetch）
 ├── src/                    # 安全/诊断/Schema/OTP/天气/小组件（共享）+ 平台与健康桥接（独有）
 ├── public/                 # 零构建前端（冻结扩展，共享文件由 desk-core 单向同步）
 ├── test/                   # Node 原生 node:test 单元与真实双服端到端测试

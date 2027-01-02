@@ -504,12 +504,21 @@ async function refreshCustomWidgetsNow() {
   } catch (_) {}
 }
 
+function openSafeExternalUrl(rawUrl) {
+  const s = String(rawUrl || '').trim();
+  if (!/^https?:\/\//i.test(s)) return false;
+  window.open(s, '_blank', 'noopener,noreferrer');
+  return true;
+}
+
 async function runCustomAction(id) {
   if (Date.now() - lastWakeTs < 400) return;
   const act = (uiCfg.customActions || []).find(a => a.id === id);
   if (!act) return;
   if (act.type === 'url') {
-    window.open(act.target, '_blank');
+    if (!openSafeExternalUrl(act.target)) {
+      showToast(activeLang === 'en' ? 'Blocked non-HTTP(S) URL' : '已拦截非 http/https 链接');
+    }
     return;
   }
   if (IS_DEMO) {
@@ -523,7 +532,7 @@ async function runCustomAction(id) {
       body: JSON.stringify({ id })
     });
     const d = await res.json();
-    if (d.openUrl) window.open(d.openUrl, '_blank');
+    if (d.openUrl) openSafeExternalUrl(d.openUrl);
     showToast(d.msg || (d.ok ? 'OK' : 'Failed'));
   } catch (_) {
     showToast(activeLang === 'en' ? 'Action failed' : '执行失败，请先保存配置并检查网络');
@@ -939,7 +948,7 @@ function openSunshine() {
     try { host = new URL(lastStatusData.core.pcBaseUrl).hostname; } catch (_) {}
   }
   const port = uiCfg.sunshinePort || 47990;
-  window.open(`https://${host}:${port}`, '_blank');
+  window.open(`https://${host}:${port}`, '_blank', 'noopener,noreferrer');
 }
 
 async function pullClipboard() {

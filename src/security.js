@@ -28,9 +28,9 @@ function isAllowedIP(rawIp) {
   const ip = raw.replace(/^::ffff:/i, '').replace(/%.*$/, '').toLowerCase();
   if (ip === '127.0.0.1' || ip === '::1' || ip === 'localhost') return true;
 
-  // IPv6 ULA (fc00::/7 -> fc.. / fd..) 与 Link-Local (fe80::/10)
+  // IPv6 ULA (fc00::/7 -> fc00..fdff) 与 Link-Local (fe80::/10)
   if (ip.includes(':')) {
-    if (/^(fc|fd)[0-9a-f]{0,2}:/i.test(ip)) return true;
+    if (/^(fc|fd)[0-9a-f]{2}:/i.test(ip)) return true;
     if (/^fe[89ab][0-9a-f]:/i.test(ip)) return true;
     return false;
   }
@@ -378,21 +378,27 @@ function isLoopbackTokenRequired(envKeys = ['DESK_REQUIRE_LOOPBACK_TOKEN'], envO
 }
 
 /**
- * 校验 HTTP 请求是否携带有效访问口令（支持 X-DeskHub-Token、Authorization Bearer、?token= 及受约束的本机回环豁免）
- * 当 options.failClosed === true 时（例如持久化口令文件损坏/不可读），强制拒绝访问绝不 Fail-Open。
+ * 校验 HTTP 请求是否携带有效访问口令（严格 Fail-Closed 原语）：
+ * - 默认仅接受请求头（X-DeskHub-Token / X-DeskCore-Token / Authorization Bearer；
+ *   options.acceptSensorHeader=true 时额外接受 X-DeskSensor-Token，仅限传感器上报）；
+ * - 空期望口令默认拒绝，仅当 options.allowUnauthenticated === true 时显式放行无口令模式；
+ * - 默认拒绝 URL 查询串 ?token=，仅当 options.allowQueryToken === true 时显式兼容；
+ * - options.failClosed === true 时强制拒绝，绝不 Fail-Open。
  */
 function isRequestAuthorized(req, parsedUrl, expectedToken, options = {}) {
   if (options && options.failClosed) return false;
   const token = String(expectedToken || '').trim();
-  if (!token) return true;
+  if (!token) return !!(options && options.allowUnauthenticated === true);
   const headers = (req && req.headers) || {};
   const sensorHdr = (options && options.acceptSensorHeader) ? headers['x-desksensor-token'] : '';
   const rawHeader = String(sensorHdr || headers['x-deskhub-token'] || headers['x-deskcore-token'] || headers['authorization'] || '')
     .replace(/^Bearer\s+/i, '')
     .trim();
   if (rawHeader && timingSafeTokenMatch(rawHeader, token)) return true;
-  const queryTok = parsedUrl && parsedUrl.searchParams ? String(parsedUrl.searchParams.get('token') || '').trim() : '';
-  if (queryTok && timingSafeTokenMatch(queryTok, token)) return true;
+  if (options && options.allowQueryToken === true) {
+    const queryTok = parsedUrl && parsedUrl.searchParams ? String(parsedUrl.searchParams.get('token') || '').trim() : '';
+    if (queryTok && timingSafeTokenMatch(queryTok, token)) return true;
+  }
   if (options && options.allowLoopbackBypass && isSafeLoopbackBypass(req, options.remoteIp)) {
     return true;
   }
@@ -400,17 +406,20 @@ function isRequestAuthorized(req, parsedUrl, expectedToken, options = {}) {
 }
 
 /**
- * 轻量滑动窗口速率限制器（按 IP/Key 限流，自带容量上限回收，零第三方依赖）
+ * 轻量滑动窗口速率限制器（按 IP/Key 限流，5 秒 sweep 节流 + 真 LRU 活跃刷新，零第三方依赖）
  */
 function createRateLimiter({
   windowMs = 60 * 1000,
   max = 30,
   maxKeys = 256,
+  sweepIntervalMs = 5000,
   nowFn = () => Date.now()
 } = {}) {
   const buckets = new Map();
+  let lastSweepAt = 0;
 
   function sweep(now) {
+    lastSweepAt = now;
     const cutoff = now - windowMs;
     for (const [k, arr] of buckets.entries()) {
       const kept = arr.filter(ts => ts > cutoff);
@@ -424,16 +433,32 @@ function createRateLimiter({
     }
   }
 
+  function touchLru(key, active) {
+    // JS Map 按插入序迭代：先 delete 再 set 刷新活跃客户端至尾部，防止被优先驱逐
+    if (buckets.has(key)) buckets.delete(key);
+    buckets.set(key, active);
+    if (buckets.size > maxKeys) {
+      if (nowFn() - lastSweepAt >= sweepIntervalMs) {
+        sweep(nowFn());
+      }
+      while (buckets.size > maxKeys) {
+        const oldest = buckets.keys().next().value;
+        if (oldest === undefined) break;
+        buckets.delete(oldest);
+      }
+    }
+  }
+
   function check(rawKey, limitOverride) {
     const key = String(rawKey || 'unknown').trim().replace(/^::ffff:/i, '') || 'unknown';
     const limit = Number.isFinite(Number(limitOverride)) && Number(limitOverride) > 0 ? Number(limitOverride) : max;
     const now = nowFn();
     const cutoff = now - windowMs;
-    if (buckets.size > maxKeys) sweep(now);
+    if (buckets.size > maxKeys && (now - lastSweepAt) >= sweepIntervalMs) sweep(now);
     const prev = buckets.get(key) || [];
     const active = prev.filter(ts => ts > cutoff);
     if (active.length >= limit) {
-      buckets.set(key, active);
+      touchLru(key, active);
       const retryAfterMs = Math.max(1000, (active[0] + windowMs) - now);
       return {
         allowed: false,
@@ -442,7 +467,7 @@ function createRateLimiter({
       };
     }
     active.push(now);
-    buckets.set(key, active);
+    touchLru(key, active);
     return {
       allowed: true,
       remaining: Math.max(0, limit - active.length),
@@ -452,6 +477,7 @@ function createRateLimiter({
 
   function reset() {
     buckets.clear();
+    lastSweepAt = 0;
   }
 
   return { check, reset };
@@ -531,11 +557,11 @@ function isBlockedMetadataOrLinkLocalHost(rawHost) {
 let localNicCache = { at: 0, ips: null };
 
 /**
- * 采集本机所有活跃网卡 IP（含回环、私网、Tailscale 与 IPv6），用于真网卡级自递归拦截（缓存 15s）
+ * 采集本机所有活跃网卡 IP（含回环、私网、Tailscale、IPv6 及 Docker 宿主机映射地址 DESK_CORE_PUBLIC_HOST），用于真网卡级自递归拦截（缓存 5s）
  */
 function getLocalInterfaceIpSet(force = false) {
   const now = Date.now();
-  if (!force && localNicCache.ips && (now - localNicCache.at) < 15000) {
+  if (!force && localNicCache.ips && (now - localNicCache.at) < 5000) {
     return localNicCache.ips;
   }
   const set = new Set(['127.0.0.1', '::1', 'localhost']);
@@ -549,6 +575,15 @@ function getLocalInterfaceIpSet(force = false) {
       }
     }
   } catch (_) {}
+  for (const envKey of ['DESK_CORE_PUBLIC_HOST', 'DESK_ADVERTISE_HOST']) {
+    const raw = String(process.env[envKey] || '').trim();
+    if (!raw) continue;
+    try {
+      const u = new URL(/^https?:\/\//i.test(raw) ? raw : `http://${raw}`);
+      const h = normalizeUrlHostname(u.hostname);
+      if (h) set.add(h);
+    } catch (_) {}
+  }
   localNicCache = { at: now, ips: set };
   return set;
 }
@@ -567,7 +602,7 @@ function isPrivateOrCgnatIp(rawHost) {
   const host = normalizeUrlHostname(String(rawHost || '').replace(/%.*$/, ''));
   if (!host) return false;
   if (host.includes(':')) {
-    return /^(fc|fd)[0-9a-f]{0,2}:/i.test(host);
+    return /^(fc|fd)[0-9a-f]{2}:/i.test(host);
   }
   const parts = host.split('.').map(Number);
   if (parts.length !== 4 || !parts.every(n => Number.isInteger(n) && n >= 0 && n <= 255)) {

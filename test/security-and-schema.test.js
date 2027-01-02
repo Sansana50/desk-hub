@@ -74,10 +74,12 @@ test('常量时间 Token 鉴权：支持多请求头、Query 参数并抵御长�
 
   const uPlain = new URL('http://localhost/api/config');
   const uTok = new URL('http://localhost/api/config?token=s3cr3t');
-  assert.equal(isRequestAuthorized({ headers: {} }, uPlain, ''), true);
+  assert.equal(isRequestAuthorized({ headers: {} }, uPlain, ''), false);
+  assert.equal(isRequestAuthorized({ headers: {} }, uPlain, '', { allowUnauthenticated: true }), true);
   assert.equal(isRequestAuthorized({ headers: { 'x-deskhub-token': 's3cr3t' } }, uPlain, 's3cr3t'), true);
   assert.equal(isRequestAuthorized({ headers: { authorization: 'Bearer s3cr3t' } }, uPlain, 's3cr3t'), true);
-  assert.equal(isRequestAuthorized({ headers: {} }, uTok, 's3cr3t'), true);
+  assert.equal(isRequestAuthorized({ headers: {} }, uTok, 's3cr3t'), false);
+  assert.equal(isRequestAuthorized({ headers: {} }, uTok, 's3cr3t', { allowQueryToken: true }), true);
   assert.equal(isRequestAuthorized({ headers: { 'x-deskhub-token': 'wrong' } }, uPlain, 's3cr3t'), false);
 
   // 扫码配对 URL Fragment 嵌入与编码

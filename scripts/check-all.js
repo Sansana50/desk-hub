@@ -11,6 +11,7 @@ const { execFileSync } = require('child_process');
 
 const ROOT = path.resolve(__dirname, '..');
 const SKIP_DIRS = new Set(['.git', 'node_modules', 'data', 'build', 'dist']);
+const IS_STRICT = process.env.CI === 'true' || process.env.CHECK_ALL_STRICT === '1';
 
 const FORBIDDEN_TRACKED_PATTERNS = [
   /^data\//i,
@@ -45,11 +46,15 @@ function checkAllJsSyntax() {
 }
 
 function checkNoTrackedSecrets() {
-  if (!fs.existsSync(path.join(ROOT, '.git'))) return;
+  if (!fs.existsSync(path.join(ROOT, '.git'))) {
+    if (IS_STRICT) throw new Error('Strict mode requires .git metadata to verify zero tracked secrets');
+    return;
+  }
   let tracked = '';
   try {
     tracked = execFileSync('git', ['ls-files'], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-  } catch (_) {
+  } catch (err) {
+    if (IS_STRICT) throw new Error(`git ls-files failed in strict mode: ${(err && err.message) || err}`);
     return;
   }
   const violations = [];

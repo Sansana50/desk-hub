@@ -270,9 +270,12 @@ function createWakeGuardServer({
             msg: '访问口令文件异常不可读，唤醒守卫已进入 Fail-Closed 保护模式'
           });
         }
+        const allowUnauthenticated = !!(authSt && !authSt.failClosed && !expectedTok && (authSt.disabled || authSt.source === 'legacy-open'));
         const authed = isRequestAuthorized(req, parsedUrl, expectedTok, {
           remoteIp,
           allowLoopbackBypass,
+          allowQueryToken: false,
+          allowUnauthenticated,
           failClosed: !!authSt.failClosed
         });
         if (!authed) {

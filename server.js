@@ -49,6 +49,7 @@ const {
 const {
   createWidgetFetcher
 } = require('./src/widgets');
+const { pinnedFetch } = require('./src/outbound-fetch');
 const {
   createHostPlatform
 } = require('./src/platform');
@@ -104,9 +105,12 @@ function getAuthToken() {
 
 function isReqAuthorizedForHub(req, parsedUrl, remoteIp, expectedTok, authState) {
   const allowLoopbackBypass = !isLoopbackTokenRequired(['DESK_REQUIRE_LOOPBACK_TOKEN', 'DESK_HUB_REQUIRE_LOOPBACK_TOKEN']);
+  const allowUnauthenticated = !!(authState && !authState.failClosed && !expectedTok && (authState.disabled || authState.source === 'legacy-open'));
   return isRequestAuthorized(req, parsedUrl, expectedTok, {
     remoteIp,
     allowLoopbackBypass,
+    allowQueryToken: false,
+    allowUnauthenticated,
     failClosed: !!(authState && authState.failClosed)
   });
 }
@@ -453,7 +457,20 @@ try {
   }
 } catch (_) {}
 
-const widgetFetcher = createWidgetFetcher({ selfPort: PORT });
+const allowHubWidgetLoopback = process.env.DESK_ALLOW_WEBHOOK_LOOPBACK === '1';
+const widgetFetcher = createWidgetFetcher({
+  selfPort: PORT,
+  allowLocalhost: allowHubWidgetLoopback,
+  allowPrivateLan: true,
+  fetchFn: (url, opts) => pinnedFetch(url, {
+    ...opts,
+    timeoutMs: 5000,
+    selfPort: PORT,
+    allowLocalhost: allowHubWidgetLoopback,
+    allowPrivateLan: true,
+    maxBytes: 256 * 1024
+  })
+});
 
 async function refreshWidgets(force = false) {
   const list = (appConfig.ui && appConfig.ui.customWidgets) || [];
@@ -480,18 +497,20 @@ const hostPlatform = createHostPlatform({
 });
 
 async function fetchJsonWithTimeout(url, timeoutMs = 10000) {
-  const c = new AbortController();
-  const t = setTimeout(() => c.abort(), timeoutMs);
-  try {
-    const r = await fetch(url, {
-      signal: c.signal,
-      headers: { 'User-Agent': `DeskHub/${APP_VERSION}` }
-    });
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    return await r.json();
-  } finally {
-    clearTimeout(t);
+  const r = await pinnedFetch(url, {
+    method: 'GET',
+    timeoutMs,
+    selfPort: PORT,
+    allowLocalhost: false,
+    allowPrivateLan: false,
+    maxBytes: 2 * 1024 * 1024,
+    headers: { 'User-Agent': `DeskHub/${APP_VERSION}` }
+  });
+  if (!r.ok) {
+    if (typeof r.destroy === 'function') r.destroy();
+    throw new Error('HTTP ' + r.status);
   }
+  return await r.json();
 }
 
 async function sampleWeather(forceGeo = false) {
@@ -1011,23 +1030,31 @@ async function executeCustomAction(actionId) {
   }
 
   if (act.type === 'webhook') {
-    const urlCheck = validateExternalHttpUrl(act.target, { selfPort: PORT, allowLocalhost: true });
+    const allowLoopback = process.env.DESK_ALLOW_WEBHOOK_LOOPBACK === '1';
+    const urlCheck = validateExternalHttpUrl(act.target, { selfPort: PORT, allowLocalhost: allowLoopback, allowPrivateLan: true });
     if (!urlCheck.ok) return { ok: false, msg: urlCheck.msg };
 
-    const c = new AbortController();
-    const timer = setTimeout(() => c.abort(), 6000);
     try {
-      const opts = { method: act.method === 'GET' ? 'GET' : 'POST', signal: c.signal, redirect: 'error', headers: {} };
+      const opts = {
+        method: act.method === 'GET' ? 'GET' : 'POST',
+        timeoutMs: 6000,
+        selfPort: PORT,
+        allowLocalhost: allowLoopback,
+        allowPrivateLan: true,
+        maxBytes: 128 * 1024,
+        headers: {}
+      };
       if (opts.method === 'POST' && act.body) {
         opts.body = act.body;
         opts.headers['Content-Type'] = act.body.trim().startsWith('{') ? 'application/json' : 'text/plain; charset=utf-8';
       }
-      const r = await fetch(urlCheck.url, opts);
-      return { ok: r.ok, msg: r.ok ? (`已触发 ${act.label} (HTTP ${r.status})`) : (`触发失败 (HTTP ${r.status})`) };
+      const r = await pinnedFetch(urlCheck.url, opts);
+      const ok = r.ok;
+      const status = r.status;
+      if (typeof r.destroy === 'function') r.destroy();
+      return { ok, msg: ok ? (`已触发 ${act.label} (HTTP ${status})`) : (`触发失败 (HTTP ${status})`) };
     } catch (e) {
       return { ok: false, msg: 'Webhook 请求失败: ' + (e && e.message || 'timeout') };
-    } finally {
-      clearTimeout(timer);
     }
   }
   return { ok: false, msg: '未知操作类型' };

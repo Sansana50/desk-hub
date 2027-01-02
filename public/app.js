@@ -228,13 +228,22 @@ function revokeCoverBlob() {
   coverBlobState.failedAt = 0;
 }
 
+const SAFE_COVER_DATA_URL_RE = /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
+
+function isSafeCoverDataUrl(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return false;
+  if (IS_DEMO && /^data:image\/svg\+xml;charset=utf-8,/i.test(s) && !/["'()<>]/.test(s)) return true;
+  return SAFE_COVER_DATA_URL_RE.test(s);
+}
+
 /**
  * 通过带 X-DeskHub-Token 请求头的 apiFetch 拉取专辑封面并转为同源 Blob URL，
  * 避免将长期持久化口令拼入 <img> URL Query 或 CSS background-image。
  */
 function resolveMediaCoverUrl(m, onReady) {
   if (!m) return onReady('', '');
-  if (m.coverDataUrl) {
+  if (m.coverDataUrl && isSafeCoverDataUrl(m.coverDataUrl)) {
     const key = 'data:' + (m.coverVer != null ? m.coverVer : m.coverDataUrl.length);
     return onReady(m.coverDataUrl, key);
   }
@@ -1141,7 +1150,7 @@ function renderStatusPayload(d) {
       $('detGpuName').textContent = g.name;
       $('detGpuVal').textContent = `${g.utilPercent}% · ${g.tempC}°C`;
       setBarProgress('detGpuBar', g.utilPercent || 0);
-      $('detGpuMeta').innerHTML = `<span>${t('tempLabel')} ${g.tempC}°C</span><span>${t('vramLabel')} ${g.memUsedGB}/${g.memTotalGB} GB (${g.memPercent}%)</span><span>${t('powerLabel')} ${g.powerW} W</span>`;
+      $('detGpuMeta').innerHTML = `<span>${escHtml(t('tempLabel'))} ${escHtml(g.tempC)}°C</span><span>${escHtml(t('vramLabel'))} ${escHtml(g.memUsedGB)}/${escHtml(g.memTotalGB)} GB (${escHtml(g.memPercent)}%)</span><span>${escHtml(t('powerLabel'))} ${escHtml(g.powerW)} W</span>`;
     } else {
       const pct = g.utilPercent != null ? g.utilPercent : 0;
       $('gpuTemp').textContent = g.utilPercent != null ? (g.utilPercent + '%') : (g.memTotalGB ? (g.memTotalGB + 'G') : (g.vendor || 'GPU'));
