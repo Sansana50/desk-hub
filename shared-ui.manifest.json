@@ -3,14 +3,18 @@
   "sourceOfTruth": "desk-core",
   "sharedFiles": {
     "qr.js": "5aaaa666d5ffc239ea11146919e381e48fee06bab8039e03303cfb5301f25d03",
-    "public/app.js": "222e584345a17136d4c2d754b946548551e1e10df2e61479c505cd38fa416b1c",
+    "public/js/i18n.js": "62593f2a2063fb8af6828b03f95226ffef1ecccfec47f6254676cef73f850081",
+    "public/js/sse-client.js": "2a21cd3a16ec351ccbfb968d2b77f8c1d69991fb2eb0c9ff425fc99d9f2c33a9",
+    "public/js/settings-and-controls.js": "b74ff586799629c71dce1c365f441513a838e95d1f1139f75730e060e54030b4",
+    "public/js/demo-mode.js": "2797f688bfae0872157e49001627eda080c9da83f040c57609f4639e3543c333",
+    "public/app.js": "482626ad49cf017b67178c5969d07b35c003e58b1a86f683bc114dfc06395251",
     "public/style.css": "d7b1ef1e8c42837331b6699ece10a7988b2f74549d696044227eae3c9ab2b857",
     "public/highlight-card.css": "3ddd0dcb5a559ad46041cc4b8066588c6dbf04155a3289d07668f71513b27c2e",
-    "src/security.js": "7ae197a1c14b04b46185d9f88994d4858b51f741c19f51607722b4f1c56cbd3b",
+    "src/security.js": "919a71af3c4bd2ff715cc733a53a6ddf09171631659c3c2602e7f9481e6e32f1",
     "src/doctor-kit.js": "09ab2ee2f5c15ae5ed8028f7997f4ff9504f1c46266027399860b122dad26dd3",
     "src/config-schema.js": "8c4427fa34f0e4a79ed44a0595fa86051a037d795fe2e9a01850cddba930af41",
     "src/otp.js": "d94a31fec0950728de97c4e9c2329c4705280964b2a12268493d5e2c873ecd49",
     "src/weather.js": "ce6c8759608bedd08a50e9e08ce2338d329c29d49f9556574dc6363d294f83bb",
-    "src/widgets.js": "286fd357665af427a49651fce45ac67361dee5e20e8703009a85ce961440e028"
+    "src/widgets.js": "98f7b458a5fba7be047357a18cd2031b2ed9c41b56687795bf10821bddd429b2"
   }
 }

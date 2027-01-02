@@ -69,6 +69,8 @@ function extractJsonPath(data, pathExpr) {
 function createWidgetFetcher({
   fetchFn = globalThis.fetch,
   selfPort = 0,
+  allowLocalhost = false,
+  allowPrivateLan = true,
   nowFn = () => Date.now(),
   maxResponseBytes = 256 * 1024
 } = {}) {
@@ -85,7 +87,7 @@ function createWidgetFetcher({
       return { id, icon: w.icon, label: w.label, unit: w.unit || '', ...hit };
     }
 
-    const urlCheck = validateExternalHttpUrl(w.url, { selfPort, allowLocalhost: true });
+    const urlCheck = validateExternalHttpUrl(w.url, { selfPort, allowLocalhost, allowPrivateLan });
     if (!urlCheck.ok) {
       return { id, icon: w.icon, label: w.label, unit: w.unit || '', ok: false, value: '--', error: urlCheck.msg, updatedAt: now };
     }

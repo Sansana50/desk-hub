@@ -14,9 +14,17 @@ const HUB_ROOT = path.resolve(__dirname, '..');
 const CORE_ROOT = path.resolve(HUB_ROOT, '..', 'desk-core');
 const MANIFEST_NAME = 'shared-ui.manifest.json';
 
+const SHARED_FRONTEND_SCRIPTS = [
+  'public/js/i18n.js',
+  'public/js/sse-client.js',
+  'public/js/settings-and-controls.js',
+  'public/js/demo-mode.js',
+  'public/app.js'
+];
+
 const SHARED_FILES = [
   'qr.js',
-  'public/app.js',
+  ...SHARED_FRONTEND_SCRIPTS,
   'public/style.css',
   'public/highlight-card.css',
   'src/security.js',
@@ -84,21 +92,23 @@ function verifyDomContract() {
     throw new Error(`desk-hub/public/index.html 引用了未定义的 SVG symbol: ${missingSvg.join(', ')}`);
   }
 
-  const appJs = fs.readFileSync(path.join(HUB_ROOT, 'public', 'app.js'), 'utf8');
   const seenRefs = new Set();
   const missingDom = [];
-  for (const m of appJs.matchAll(JS_DOM_ID_REF_RE)) {
-    const id = m[1];
-    if (seenRefs.has(id) || HUB_OPTIONAL_CROSS_SHELL_IDS.has(id)) continue;
-    seenRefs.add(id);
-    if (!htmlIds.has(id)) missingDom.push(`public/app.js:#${id}`);
-  }
-  for (const m of appJs.matchAll(/uiIcon\(\s*['"]([a-z0-9-]+)['"]/g)) {
-    const sym = 'ico-' + m[1];
-    if (!htmlIds.has(sym)) missingDom.push(`public/app.js:svg#${sym}`);
+  for (const rel of SHARED_FRONTEND_SCRIPTS) {
+    const jsSrc = fs.readFileSync(path.join(HUB_ROOT, rel), 'utf8');
+    for (const m of jsSrc.matchAll(JS_DOM_ID_REF_RE)) {
+      const id = m[1];
+      if (seenRefs.has(id) || HUB_OPTIONAL_CROSS_SHELL_IDS.has(id)) continue;
+      seenRefs.add(id);
+      if (!htmlIds.has(id)) missingDom.push(`${rel}:#${id}`);
+    }
+    for (const m of jsSrc.matchAll(/uiIcon\(\s*['"]([a-z0-9-]+)['"]/g)) {
+      const sym = 'ico-' + m[1];
+      if (!htmlIds.has(sym)) missingDom.push(`${rel}:svg#${sym}`);
+    }
   }
   if (missingDom.length > 0) {
-    throw new Error(`DOM 契约校验失败（public/app.js 引用了 desk-hub/public/index.html 不存在的元素）:\n  - ${missingDom.join('\n  - ')}`);
+    throw new Error(`DOM 契约校验失败（前端脚本引用了 desk-hub/public/index.html 不存在的元素）:\n  - ${missingDom.join('\n  - ')}`);
   }
 }
 

@@ -65,7 +65,8 @@ test('IP 白名单边界校验：精确放行私网/Tailscale/IPv6 ULA 并拒绝
 });
 
 test('常量时间 Token 鉴权：支持多请求头、Query 参数并抵御长度不等与空口令边界', () => {
-  assert.equal(timingSafeTokenMatch('', ''), true);
+  assert.equal(timingSafeTokenMatch('', ''), false, 'timingSafeTokenMatch 空期望口令必须严格 Fail-Closed 返回 false');
+  assert.equal(timingSafeTokenMatch('abc', ''), false);
   assert.equal(timingSafeTokenMatch('abc', 'abc'), true);
   assert.equal(timingSafeTokenMatch('abc', 'abcd'), false);
   assert.equal(timingSafeTokenMatch('', 'secret'), false);
@@ -318,8 +319,10 @@ test('SSRF 与递归风暴防护：拦截元数据地址、非法协议与本机
   assert.equal(validateExternalHttpUrl('file:///C:/Windows/win.ini').ok, false);
   assert.equal(validateExternalHttpUrl('javascript:alert(1)').ok, false);
   assert.equal(validateExternalHttpUrl('http://0.0.0.0:8080/test').ok, false);
-  assert.equal(validateExternalHttpUrl('http://127.0.0.1:8899/api/custom-action', { selfPort: 8899 }).ok, false);
-  assert.equal(validateExternalHttpUrl('http://127.0.0.1:8123/api/webhook/lamp', { selfPort: 8899 }).ok, true);
+  assert.equal(validateExternalHttpUrl('http://127.0.0.1:8899/api/custom-action', { selfPort: 8899, allowLocalhost: true }).ok, false);
+  assert.equal(validateExternalHttpUrl('http://127.0.0.1:8123/api/webhook/lamp', { selfPort: 8899 }).ok, false, '默认 allowLocalhost=false 必须阻断回环地址');
+  assert.equal(validateExternalHttpUrl('http://127.0.0.1:8123/api/webhook/lamp', { selfPort: 8899, allowLocalhost: true }).ok, true);
+  assert.equal(validateExternalHttpUrl('http://192.168.1.50:8123/api/webhook/lamp', { selfPort: 8899, allowPrivateLan: false }).ok, false);
 });
 
 test('快捷宏 app 路径安全校验与远程无口令写入守卫', () => {

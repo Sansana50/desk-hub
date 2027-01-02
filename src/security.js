@@ -5,6 +5,7 @@
 'use strict';
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 
@@ -47,11 +48,11 @@ function isAllowedIP(rawIp) {
 }
 
 /**
- * 常量时间 Token 比对（SHA-256 定长化，消除长度与时序侧信道）
+ * 常量时间 Token 比对（SHA-256 定长化，消除长度与时序侧信道；严格 Fail-Closed：空期望口令一律返回 false）
  */
 function timingSafeTokenMatch(provided, expected) {
   const exp = String(expected || '').trim();
-  if (!exp) return true;
+  if (!exp) return false;
   const prov = String(provided || '').trim();
   if (!prov) return false;
   const h1 = crypto.createHash('sha256').update(prov, 'utf8').digest();
@@ -385,7 +386,8 @@ function isRequestAuthorized(req, parsedUrl, expectedToken, options = {}) {
   const token = String(expectedToken || '').trim();
   if (!token) return true;
   const headers = (req && req.headers) || {};
-  const rawHeader = String(headers['x-deskhub-token'] || headers['x-deskcore-token'] || headers['authorization'] || '')
+  const sensorHdr = (options && options.acceptSensorHeader) ? headers['x-desksensor-token'] : '';
+  const rawHeader = String(sensorHdr || headers['x-deskhub-token'] || headers['x-deskcore-token'] || headers['authorization'] || '')
     .replace(/^Bearer\s+/i, '')
     .trim();
   if (rawHeader && timingSafeTokenMatch(rawHeader, token)) return true;
@@ -526,10 +528,65 @@ function isBlockedMetadataOrLinkLocalHost(rawHost) {
   return false;
 }
 
+let localNicCache = { at: 0, ips: null };
+
 /**
- * 校验外部 Webhook / Widget URL，阻断非 HTTP(S) 协议、云元数据地址 (169.254/16, fe80::/10, IPv6-mapped) 与本服务自身端口递归调用
+ * 采集本机所有活跃网卡 IP（含回环、私网、Tailscale 与 IPv6），用于真网卡级自递归拦截（缓存 15s）
  */
-function validateExternalHttpUrl(rawUrl, { selfPort = 0, allowLocalhost = true } = {}) {
+function getLocalInterfaceIpSet(force = false) {
+  const now = Date.now();
+  if (!force && localNicCache.ips && (now - localNicCache.at) < 15000) {
+    return localNicCache.ips;
+  }
+  const set = new Set(['127.0.0.1', '::1', 'localhost']);
+  try {
+    const ifaces = os.networkInterfaces();
+    for (const addrs of Object.values(ifaces || {})) {
+      for (const item of (addrs || [])) {
+        if (!item || !item.address) continue;
+        const norm = normalizeUrlHostname(String(item.address).replace(/%.*$/, ''));
+        if (norm) set.add(norm);
+      }
+    }
+  } catch (_) {}
+  localNicCache = { at: now, ips: set };
+  return set;
+}
+
+function isLocalMachineAddress(rawHost) {
+  const host = normalizeUrlHostname(String(rawHost || '').replace(/%.*$/, ''));
+  if (!host) return false;
+  if (host === 'localhost' || host === '127.0.0.1' || host === '::1' || host.startsWith('127.')) return true;
+  return getLocalInterfaceIpSet().has(host);
+}
+
+/**
+ * 判断归一化后的 IP 是否属于 RFC1918 私网、Tailscale/CGNAT (100.64.0.0/10) 或 IPv6 ULA (fc00::/7)
+ */
+function isPrivateOrCgnatIp(rawHost) {
+  const host = normalizeUrlHostname(String(rawHost || '').replace(/%.*$/, ''));
+  if (!host) return false;
+  if (host.includes(':')) {
+    return /^(fc|fd)[0-9a-f]{0,2}:/i.test(host);
+  }
+  const parts = host.split('.').map(Number);
+  if (parts.length !== 4 || !parts.every(n => Number.isInteger(n) && n >= 0 && n <= 255)) {
+    return false;
+  }
+  if (parts[0] === 10) return true;
+  if (parts[0] === 192 && parts[1] === 168) return true;
+  if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
+  if (parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127) return true;
+  return false;
+}
+
+/**
+ * 校验外部 Webhook / Widget URL：
+ * - 阻断非 HTTP(S) 协议、云元数据 (169.254/16, fe80::/10, AWS IPv6 IMDS, IPv6-mapped)；
+ * - 默认禁回环 (allowLocalhost=false)，按调用方显式授权私网 (allowPrivateLan)；
+ * - 基于本机真实网卡集合 (os.networkInterfaces) 拦截指向自身端口 (selfPort) 的全路径自递归。
+ */
+function validateExternalHttpUrl(rawUrl, { selfPort = 0, allowLocalhost = false, allowPrivateLan = true } = {}) {
   const s = String(rawUrl || '').trim();
   if (!s || s.length > 1024 || /[\r\n\0]/.test(s)) {
     return { ok: false, msg: 'URL 格式无效' };
@@ -554,11 +611,12 @@ function validateExternalHttpUrl(rawUrl, { selfPort = 0, allowLocalhost = true }
   if (isLocal && !allowLocalhost) {
     return { ok: false, msg: '安全限制：禁止访问本机回环地址' };
   }
+  if (!allowPrivateLan && isPrivateOrCgnatIp(host)) {
+    return { ok: false, msg: '安全限制：当前接口禁止访问私有局域网或 Tailscale 地址' };
+  }
   const effPort = parsed.port ? parseInt(parsed.port, 10) : (parsed.protocol === 'https:' ? 443 : 80);
-  if (selfPort > 0 && effPort === selfPort && (isLocal || host.startsWith('192.168.') || host.startsWith('10.'))) {
-    if (parsed.pathname.startsWith('/api/custom-action') || parsed.pathname.startsWith('/api/action') || parsed.pathname.startsWith('/api/widgets')) {
-      return { ok: false, msg: '安全限制：禁止配置指向本服务自身的递归接口' };
-    }
+  if (selfPort > 0 && effPort === Number(selfPort) && isLocalMachineAddress(host)) {
+    return { ok: false, msg: '安全限制：禁止配置指向本机服务自身端口的递归地址' };
   }
   return { ok: true, url: parsed.toString(), parsed };
 }
@@ -796,6 +854,9 @@ module.exports = {
   buildPairingUrl,
   normalizeUrlHostname,
   isBlockedMetadataOrLinkLocalHost,
+  getLocalInterfaceIpSet,
+  isLocalMachineAddress,
+  isPrivateOrCgnatIp,
   validateExternalHttpUrl,
   isSafeAppTarget,
   guardCustomActionsWrite,
