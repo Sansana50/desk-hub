@@ -2,7 +2,8 @@
 # 右键菜单支持：打开扫码连接页、打开主界面、重启服务、放行防火墙、开机自启开关、一键停止退出
 
 param(
-  [int]$Port = $(if ($env:DESK_HUB_PORT) { [int]$env:DESK_HUB_PORT } else { 8899 })
+  [int]$Port = $(if ($env:DESK_HUB_PORT) { [int]$env:DESK_HUB_PORT } else { 8899 }),
+  [int]$WakePort = $(if ($env:DESK_HUB_WAKE_PORT) { [int]$env:DESK_HUB_WAKE_PORT } else { 8898 })
 )
 
 $ErrorActionPreference = 'SilentlyContinue'
@@ -16,7 +17,8 @@ if (-not $createdNew) {
   exit 0
 }
 
-$root = $PSScriptRoot
+$winDir = $PSScriptRoot
+$root = Split-Path -Parent (Split-Path -Parent $winDir)
 $startupDir = [Environment]::GetFolderPath('Startup')
 $lnkPath = Join-Path $startupDir 'DeskHub.lnk'
 
@@ -29,8 +31,24 @@ function Test-DeskHubAlive {
   }
 }
 
+function Test-WakeGuardAlive {
+  try {
+    $r = Invoke-RestMethod -Uri "http://127.0.0.1:$WakePort/api/wake-health" -TimeoutSec 2
+    return [bool]($r -and $r.ok)
+  } catch {
+    return $false
+  }
+}
+
 function Start-DeskHubBackend {
-  $vbs = Join-Path $root 'start-desk-hub.vbs'
+  $vbs = Join-Path $winDir 'start-desk-hub.vbs'
+  if (Test-Path $vbs) {
+    Start-Process -FilePath 'wscript.exe' -ArgumentList "`"$vbs`"" -WorkingDirectory $root -WindowStyle Hidden
+  }
+}
+
+function Start-WakeGuardBackend {
+  $vbs = Join-Path $winDir 'start-wake-guard.vbs'
   if (Test-Path $vbs) {
     Start-Process -FilePath 'wscript.exe' -ArgumentList "`"$vbs`"" -WorkingDirectory $root -WindowStyle Hidden
   }
@@ -72,11 +90,14 @@ function New-DeskHubIcon {
   return $icon
 }
 
-# 若后台服务未运行则自动拉起
+# 若后台服务或唤醒守卫未运行则自动拉起
 $startedFresh = $false
 if (-not (Test-DeskHubAlive)) {
   Start-DeskHubBackend
   $startedFresh = $true
+}
+if (-not (Test-WakeGuardAlive)) {
+  Start-WakeGuardBackend
 }
 
 $tray = New-Object System.Windows.Forms.NotifyIcon
@@ -107,7 +128,7 @@ $null = $menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
 
 $miRestart = New-Object System.Windows.Forms.ToolStripMenuItem("重启后台服务")
 $miRestart.Add_Click({
-  $rs = Join-Path $root 'restart-desk-hub.ps1'
+  $rs = Join-Path $winDir 'restart-desk-hub.ps1'
   if (Test-Path $rs) {
     Start-Process -FilePath 'powershell.exe' -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$rs`"" -WindowStyle Hidden
     $tray.ShowBalloonTip(2000, 'Desk Hub', '后台服务正在静默重启...', [System.Windows.Forms.ToolTipIcon]::Info)
@@ -115,30 +136,30 @@ $miRestart.Add_Click({
 })
 $null = $menu.Items.Add($miRestart)
 
-$miFw = New-Object System.Windows.Forms.ToolStripMenuItem("放行 Windows 防火墙 (私网 $Port)")
+$miFw = New-Object System.Windows.Forms.ToolStripMenuItem("放行 Windows 防火墙 (私网 $Port/$WakePort)")
 $miFw.Add_Click({
-  $fw = Join-Path $root 'allow-firewall.ps1'
+  $fw = Join-Path $winDir 'allow-firewall.ps1'
   if (Test-Path $fw) {
     Start-Process -FilePath 'powershell.exe' -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$fw`""
   }
 })
 $null = $menu.Items.Add($miFw)
 
-$miAuto = New-Object System.Windows.Forms.ToolStripMenuItem("开机自动启动 (托盘常驻)")
+$miAuto = New-Object System.Windows.Forms.ToolStripMenuItem("开机自动启动 (托盘常驻 + 唤醒守卫)")
 $miAuto.CheckOnClick = $true
 $miAuto.Checked = Test-Path $lnkPath
 $miAuto.Add_Click({
   if ($miAuto.Checked) {
-    $shell = New-Object -ComObject WScript.Shell
-    $sc = $shell.CreateShortcut($lnkPath)
-    $sc.TargetPath = 'wscript.exe'
-    $sc.Arguments = "`"$root\start-tray.vbs`""
-    $sc.WorkingDirectory = $root
-    $sc.Description = 'Desk Hub - Windows 桌面整合中心（托盘常驻）'
-    $sc.Save()
-    $tray.ShowBalloonTip(2000, 'Desk Hub', '已启用开机自动启动', [System.Windows.Forms.ToolTipIcon]::Info)
+    $inst = Join-Path $winDir 'install-startup.ps1'
+    if (Test-Path $inst) {
+      Start-Process -FilePath 'powershell.exe' -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$inst`" -Mode Tray" -WindowStyle Hidden -Wait
+    }
+    $tray.ShowBalloonTip(2000, 'Desk Hub', '已启用开机自动启动（托盘 + 唤醒守卫）', [System.Windows.Forms.ToolTipIcon]::Info)
   } else {
-    if (Test-Path $lnkPath) { Remove-Item -LiteralPath $lnkPath -Force }
+    $uninst = Join-Path $winDir 'uninstall-startup.ps1'
+    if (Test-Path $uninst) {
+      Start-Process -FilePath 'powershell.exe' -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$uninst`"" -WindowStyle Hidden -Wait
+    }
     $tray.ShowBalloonTip(2000, 'Desk Hub', '已取消开机自动启动', [System.Windows.Forms.ToolTipIcon]::Info)
   }
 })
@@ -148,7 +169,7 @@ $null = $menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
 
 $miExit = New-Object System.Windows.Forms.ToolStripMenuItem("退出并停止 Desk Hub 服务")
 $miExit.Add_Click({
-  $stopScript = Join-Path $root 'stop-desk-hub.ps1'
+  $stopScript = Join-Path $winDir 'stop-desk-hub.ps1'
   if (Test-Path $stopScript) {
     Start-Process -FilePath 'powershell.exe' -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$stopScript`"" -WindowStyle Hidden -Wait
   }

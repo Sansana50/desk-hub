@@ -101,20 +101,20 @@ npm start
 
 ### 2. 放行 Windows 防火墙（局域网 / Tailscale 访问必需）
 
-双击 **`allow-firewall.bat`**（或执行 `npm run firewall`），仅放行私网（`LocalSubnet` 与 Tailscale `100.64.0.0/10`）访问 TCP `8899`。
+双击 **`allow-firewall.bat`**（或执行 `npm run firewall`），仅放行私网（`LocalSubnet` 与 Tailscale `100.64.0.0/10`）访问 TCP `8899`（主服务）与 `8898`（唤醒守卫）。
 
 ### 3. 扫码打开
 
 平板扫描终端或本机 `http://127.0.0.1:8899/qr` 中的二维码，点右上角 `⛶` 全屏（或「添加到主屏幕」）。
 
-| 脚本 | 作用 |
+| 根目录入口脚本 | 作用（内部 `.ps1`/`.vbs` 已统一收拢于 `scripts/win/`） |
 |---|---|
-| `tray.bat` / `start-tray.vbs` | 启动服务并驻留 Windows 系统托盘 |
+| `tray.bat` | 启动主服务与唤醒守卫并驻留 Windows 系统托盘 |
 | `start.bat` | 前台终端启动并打印终端二维码 |
-| `allow-firewall.bat` | 放行 Windows 防火墙私网入站（TCP 8899 与唤醒守卫 8898） |
-| `install-startup.bat` / `uninstall-startup.bat` | 安装 / 卸载 Windows 开机自启（含 `wake-guard.js` 服务唤醒守卫） |
-| `start-wake-guard.vbs` / `npm run wake-guard` | 轻量独立唤醒守卫（`:8898`），主机在线但主服务停机时供 `Desk Core` 隔空拉起 |
-| `restart-desk-hub.vbs` / `stop-desk-hub.bat` | 静默重启或停止后台服务 |
+| `allow-firewall.bat` | 放行 Windows 防火墙私网入站（TCP `8899` 与唤醒守卫 `8898`） |
+| `install-startup.bat` / `uninstall-startup.bat` | 安装 / 卸载 Windows 开机自启（含 `DeskHub.lnk` 与 `DeskHubWakeGuard.lnk`） |
+| `stop-desk-hub.bat` | 停止主服务（默认保留 `:8898` 唤醒守卫以便平板远程拉起；附加 `-IncludeGuard` 一并停止） |
+| `npm run wake-guard` / `npm run doctor` | 手动前台运行唤醒守卫 (`:8898`) / 运行一键体检诊断 CLI |
 
 ---
 
@@ -152,8 +152,11 @@ curl -X POST http://127.0.0.1:8899/api/notify \
 
 | 环境变量 | 默认值 | 说明 |
 |---|---|---|
-| `DESK_HUB_PORT` | `8899` | HTTP 监听端口 |
-| `DESK_HUB_TOKEN` | *(自动持久化)* | 全新安装默认自动生成 24 位随机口令写入 `data/auth-token`（`0600`），可设环境变量覆盖或填 `off` 关闭。除 `/api/health`、`/api/network` 与 `/api/auth/enable` 外，**默认拒绝保护全部 `/api/*` 读写接口（含系统通知/验证码、便签、手环健康、状态、媒体封面与 SSE）**；口令文件异常时自动 Fail-Closed，绝不静默裸奔。 |
+| `DESK_HUB_PORT` | `8899` | Desk Hub HTTP 监听端口 |
+| `DESK_HUB_WAKE_PORT` | `8898` | `wake-guard.js` 唤醒守卫监听端口（`doctor` 同时向后兼容 `WAKE_GUARD_PORT`） |
+| `DESK_HUB_TOKEN` | *(自动持久化)* | 全新安装默认自动生成 24 位随机口令写入 `data/auth-token`（`0600`，`:8899` 与 `:8898` 共用），可设环境变量覆盖或填 `off` 关闭。除 `/api/health`、`/api/network` 与 `/api/auth/enable` 外，**默认拒绝保护全部 `/api/*` 读写接口**；口令文件异常时自动 Fail-Closed。 |
+| `DESK_MEMORY_DIR` | `~/Documents/DeskMemory` | 共享生活记忆目录（`schedule.md`、`memo.md`、`health.md` 等） |
+| `MI_HEALTH_PRO_URL` | `http://127.0.0.1:8000` | 可选本机 Mi Health Pro 健康桥接地址（可选配套 `MI_HEALTH_PRO_API_KEY`） |
 
 - **扫码自动配对**：设置 `DESK_HUB_TOKEN` 后，终端二维码与本机访问 `http://127.0.0.1:8899/qr`（或已认证设备的设置页）生成的二维码会自动以 URL Fragment（`#token=...`）内嵌口令；平板扫码打开后会自动保存至本地并立刻清除地址栏中的口令。未认证的外部局域网设备无法从 `/qr` 或 `/api/network` 获取含口令的二维码。
 - **网络边界**：服务端仅放行本机回环、RFC1918 私网与 Tailscale `100.64.0.0/10`，请勿直接端口映射到公网。
@@ -193,14 +196,17 @@ curl -X POST http://127.0.0.1:8899/api/notify \
 ```text
 desk-hub/
 ├── server.js               # 零依赖 Node.js 主服务（遥测/SSE/通知/天气/小组件/扫码页）
+├── wake-guard.js           # 独立轻量唤醒守卫 (:8898，供 Desk Core 隔空拉起主服务)
 ├── host-agent.ps1          # Windows 常驻守护管道（SMTC 封面与媒体/剪贴板 RPC）
-├── qr.js                   # 零依赖 QR Code 编码器（终端字符 + 矢量 SVG）
-├── tray.ps1 / tray.bat     # Windows 系统托盘管理程序
-├── src/                    # 安全校验、配置 Schema、验证码提取、天气、小组件与平台适配
-├── public/                 # 零构建前端（支持直接打开与 ?demo=1）
-├── test/                   # Node 原生 node:test 单元与 HTTP 集成测试
+├── qr.js                   # 零依赖 QR Code 编码器（与 desk-core 单源同步）
+├── *.bat                   # 根目录 6 个 Windows 一键入口（tray/start/stop/firewall/startup）
+├── scripts/                # doctor.js 诊断、verify-shared-ui.js 校验、scripts/win/ 内部运维脚本
+├── shared-ui.manifest.json # 10 个共享模块的 SHA-256 真相源清单（由 desk-core 同步）
+├── src/                    # 安全/诊断/Schema/OTP/天气/小组件（共享）+ 平台与健康桥接（独有）
+├── public/                 # 零构建前端（冻结扩展，共享文件由 desk-core 单向同步）
+├── test/                   # Node 原生 node:test 单元与真实双服端到端测试
 ├── .github/workflows/      # Node 20/22 CI 与 GitHub Pages 在线预览工作流
-└── data/                   # (gitignored) 本机运行时配置与缓存
+└── data/                   # (gitignored) 本机运行时配置、持久化口令与缓存
 ```
 
 ## License

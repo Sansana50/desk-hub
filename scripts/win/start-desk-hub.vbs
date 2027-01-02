@@ -1,9 +1,10 @@
 Set fso = CreateObject("Scripting.FileSystemObject")
 Set WshShell = CreateObject("WScript.Shell")
 scriptDir = fso.GetParentFolderName(WScript.ScriptFullName)
-WshShell.CurrentDirectory = scriptDir
+rootDir = fso.GetParentFolderName(fso.GetParentFolderName(scriptDir))
+WshShell.CurrentDirectory = rootDir
 
-' 优先查找标准安装目录，其次自动回退 PATH 中的 node（兼容 nvm / fnm / Scoop / Volta）
+' Prefer standard Node installation, then fall back to PATH (nvm/fnm/Scoop/Volta)
 nodeBin = ""
 pfNode = WshShell.ExpandEnvironmentStrings("%ProgramFiles%") & "\nodejs\node.exe"
 If fso.FileExists(pfNode) Then
@@ -19,7 +20,7 @@ Else
 End If
 
 If nodeBin = "" Then
-  dataDir = scriptDir & "\data"
+  dataDir = rootDir & "\data"
   If Not fso.FolderExists(dataDir) Then fso.CreateFolder(dataDir)
   Set logFile = fso.OpenTextFile(dataDir & "\startup.log", 8, True)
   logFile.WriteLine Now & " [ERROR] node.exe not found in ProgramFiles or PATH."
@@ -27,4 +28,4 @@ If nodeBin = "" Then
   WScript.Quit 1
 End If
 
-WshShell.Run """" & nodeBin & """ """ & scriptDir & "\server.js""", 0, False
+WshShell.Run """" & nodeBin & """ """ & rootDir & "\server.js""", 0, False

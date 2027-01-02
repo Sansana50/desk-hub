@@ -3,8 +3,8 @@
 
 // =========================================================================
 // Desk Hub 一键诊断工具 (npm run doctor · 复用共享 src/doctor-kit.js)
-// 严格对齐 server.js 端口变量 (DESK_HUB_PORT)、/api/health (authError) 与
-// wake-guard.js (/api/wake-health + authError) 真实契约。
+// 严格对齐 server.js (DESK_HUB_PORT)、wake-guard.js (DESK_HUB_WAKE_PORT) 与
+// health-bridge.js (MI_HEALTH_PRO_URL) 真实契约。
 // =========================================================================
 
 const path = require('node:path');
@@ -25,13 +25,23 @@ const {
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 
+function resolveHealthBaseUrl(env = process.env, explicitPort = null) {
+  if (explicitPort != null && Number.isFinite(Number(explicitPort))) {
+    return `http://127.0.0.1:${parseInt(explicitPort, 10)}`;
+  }
+  const raw = String(env.MI_HEALTH_PRO_URL || '').trim().replace(/\/+$/, '');
+  if (raw) return raw;
+  const p = parseInt(env.MI_HEALTH_PORT || '8000', 10) || 8000;
+  return `http://127.0.0.1:${p}`;
+}
+
 async function runDoctorDiagnostics({
   rootDir = ROOT_DIR,
   env = process.env,
   dataDir = env.DESK_HUB_DATA_DIR || path.join(rootDir, 'data'),
   port = parseInt(env.DESK_HUB_PORT || '8899', 10) || 8899,
-  wakePort = parseInt(env.WAKE_GUARD_PORT || '8898', 10) || 8898,
-  healthPort = parseInt(env.MI_HEALTH_PORT || '8000', 10) || 8000,
+  wakePort = parseInt(env.DESK_HUB_WAKE_PORT || env.WAKE_GUARD_PORT || '8898', 10) || 8898,
+  healthPort = null,
   httpProbe = defaultHttpProbe
 } = {}) {
   const checks = [];
@@ -102,14 +112,15 @@ async function runDoctorDiagnostics({
     });
   }
 
-  // 3. 可选 Mi Health Pro 本地桥接探活
-  const miHealth = await httpProbe(`http://127.0.0.1:${healthPort}/api/status`, { timeoutMs: 1500 });
+  // 3. 可选 Mi Health Pro 本地桥接探活（优先读取与 health-bridge.js 一致的 MI_HEALTH_PRO_URL）
+  const healthBaseUrl = resolveHealthBaseUrl(env, healthPort);
+  const miHealth = await httpProbe(`${healthBaseUrl}/api/status`, { timeoutMs: 1500 });
   checks.push({
     name: 'Mi Health Pro 健康桥接（可选）',
     status: 'PASS',
     detail: (miHealth.ok && miHealth.status === 200)
-      ? `127.0.0.1:${healthPort} 在线 (${miHealth.latencyMs}ms)`
-      : `127.0.0.1:${healthPort} 未启用或离线（可选组件，不影响 Desk Hub 主功能）`
+      ? `${healthBaseUrl} 在线 (${miHealth.latencyMs}ms)`
+      : `${healthBaseUrl} 未启用或离线（可选组件，不影响 Desk Hub 主功能）`
   });
 
   return {

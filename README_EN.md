@@ -92,7 +92,7 @@ To keep older tablets cool during always-on display, the frontend avoids `backdr
    ```
    *(On Windows, double-click **`tray.bat`** for a system tray icon or **`start.bat`** for a foreground terminal with a QR code.)*
 
-2. **Allow Windows Firewall**: Double-click **`allow-firewall.bat`** (or run `npm run firewall`) to allow private LAN & Tailscale subnets on TCP port `8899`.
+2. **Allow Windows Firewall**: Double-click **`allow-firewall.bat`** (or run `npm run firewall`) to allow private LAN & Tailscale subnets on TCP ports `8899` (Desk Hub) and `8898` (Wake Guard).
 
 3. **Pair Your Tablet**: Scan the QR code in the terminal or at `http://127.0.0.1:8899/qr`.
 
@@ -116,7 +116,10 @@ curl -X POST http://127.0.0.1:8899/api/notify \
 | Variable | Default | Description |
 |---|---|---|
 | `DESK_HUB_PORT` | `8899` | HTTP listening port |
-| `DESK_HUB_TOKEN` | *(empty)* | **Strongly recommended on shared Wi-Fi / campus LAN.** Protects all write APIs, macros, clipboard, `/api/memory`, `/api/stream`, and `/api/notify`. |
+| `DESK_HUB_WAKE_PORT` | `8898` | `wake-guard.js` listening port (lets `Desk Core` restart `:8899` remotely when the PC is awake) |
+| `DESK_HUB_TOKEN` | *(auto-generated)* | Fresh installs automatically persist a 24-char random token in `data/auth-token` (`0600`, shared by `:8899` & `:8898`). Default-deny protects all `/api/*` endpoints except `/api/health`, `/api/network`, and `/api/auth/enable`, with Fail-Closed protection if the token file is unreadable. Set `DESK_HUB_TOKEN=off` only on trusted isolated networks. |
+| `DESK_MEMORY_DIR` | `~/Documents/DeskMemory` | Shared local Markdown memory folder (`schedule.md`, `memo.md`, `health.md`) |
+| `MI_HEALTH_PRO_URL` | `http://127.0.0.1:8000` | Optional local Mi Health Pro bridge URL (with optional `MI_HEALTH_PRO_API_KEY`) |
 
 - **Token-embedded QR pairing**: When `DESK_HUB_TOKEN` is configured, QR codes rendered in the terminal, on `http://127.0.0.1:8899/qr` (localhost), or inside Settings on an already-authenticated device embed `#token=...` into the QR payload. Scanning automatically stores the token in `localStorage` and immediately strips it from the URL via `history.replaceState`. Unauthenticated LAN requests never receive embedded tokens.
 - **Network allowlist**: Only `localhost`, RFC1918 private networks, and Tailscale `100.64.0.0/10` are permitted. Do not expose directly to the public internet.
@@ -128,14 +131,17 @@ curl -X POST http://127.0.0.1:8899/api/notify \
 ```text
 desk-hub/
 ├── server.js               # Zero-dependency Node.js backend (telemetry, SSE, alerts, widgets, QR)
+├── wake-guard.js           # Lightweight wake guard (:8898) for remote service restart from Desk Core
 ├── host-agent.ps1          # Persistent Windows SMTC & Win32 RPC daemon
-├── qr.js                   # Zero-dependency QR Code encoder (terminal + SVG)
-├── tray.ps1 / tray.bat     # Native Windows System Tray app
-├── src/                    # Security, config schema, OTP, weather, widgets & OS adapters
-├── public/                 # Zero-build frontend (supports standalone ?demo=1)
-├── test/                   # Built-in node:test unit & HTTP integration tests
+├── qr.js                   # Zero-dependency QR Code encoder (synced from desk-core)
+├── *.bat                   # 6 thin Windows entrypoints (internal .ps1/.vbs live in scripts/win/)
+├── scripts/                # doctor.js CLI, verify-shared-ui.js, and scripts/win/ helpers
+├── shared-ui.manifest.json # SHA-256 lockfile for 10 shared modules (source of truth: desk-core)
+├── src/                    # Shared security/doctor/schema/weather/widgets + OS/health adapters
+├── public/                 # Zero-build frontend (standalone ?demo=1; synced from desk-core)
+├── test/                   # Built-in node:test unit & live dual-server E2E tests
 ├── .github/workflows/      # Node 20/22 CI & GitHub Pages Live Demo workflows
-└── data/                   # (gitignored) Local runtime data & config.json
+└── data/                   # (gitignored) Local runtime data, persisted auth-token & config.json
 ```
 
 ## License

@@ -1,2 +1,2 @@
 @echo off
-wscript.exe "%~dp0start-tray.vbs"
+wscript.exe "%~dp0scripts\win\start-tray.vbs"

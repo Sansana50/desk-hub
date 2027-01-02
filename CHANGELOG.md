@@ -2,6 +2,13 @@
 
 All notable changes to **Desk Hub** are documented in this file.
 
+## [Unreleased]
+
+### Changed & Hardened
+- **PC Companion Repositioning & Wake Guard (`wake-guard.js :8898`)**: Positioned `Desk Hub` as the lightweight Windows/macOS/Linux PC companion for 24/7 `Desk Core`, while keeping the frozen standalone UI & Live Demo synced from `desk-core` via `shared-ui.manifest.json` (`10` shared modules).
+- **Default-Deny Security & Doctor CLI**: Enabled automatic 24-char persisted auth token on fresh installs, Fail-Closed protection, loopback-only token rotation with immediate SSE kick, unified out-of-band `readBodyOrReject` across all write routes, shared `src/doctor-kit.js` + `npm run doctor`, and live dual-server E2E tests.
+- **Windows Script Cleanup & Fixes**: Removed obsolete `media-watcher.ps1`, consolidated internal `.ps1`/`.vbs` scripts under `scripts/win/` (keeping 6 thin `.bat` entrypoints at root), unified startup shortcuts between `install-startup.ps1` and `tray.ps1`, aligned `doctor.js` with `DESK_HUB_WAKE_PORT` / `MI_HEALTH_PRO_URL`, and fixed `POST /api/extensions` SSE `config` payload compatibility (`uiConfig`).
+
 ## [4.2.0] - 2026-12-29
 
 ### Added

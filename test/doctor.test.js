@@ -57,13 +57,21 @@ test('desk-hub doctor 真实双服端到端：联测真实 Desk Hub + Wake Guard
     assert.equal(txt.includes(secretTok), false, '文本报告绝不得泄露明文口令');
     assert.equal(jsonStr.includes(secretTok), false, 'JSON 报告绝不得泄露明文口令');
 
-    // 验证通用 PORT 不会覆盖默认 DESK_HUB_PORT (8899)
+    // 验证通用 PORT 不会覆盖默认 DESK_HUB_PORT (8899)，且 DESK_HUB_WAKE_PORT 优先于旧 WAKE_GUARD_PORT
     const portCheckReport = await runDoctorDiagnostics({
       dataDir: TEST_DATA_DIR,
-      env: { PORT: '59999' },
+      env: { PORT: '59999', DESK_HUB_WAKE_PORT: '18898', WAKE_GUARD_PORT: '28898' },
       httpProbe: async () => ({ ok: false, status: 0, error: 'ECONNREFUSED' })
     });
     assert.equal(portCheckReport.port, 8899, 'doctor 必须仅认 DESK_HUB_PORT，忽略通用 PORT');
+    assert.equal(portCheckReport.wakePort, 18898, 'doctor 必须优先对齐 wake-guard.js 的 DESK_HUB_WAKE_PORT');
+
+    const fallbackWakeReport = await runDoctorDiagnostics({
+      dataDir: TEST_DATA_DIR,
+      env: { WAKE_GUARD_PORT: '28898' },
+      httpProbe: async () => ({ ok: false, status: 0, error: 'ECONNREFUSED' })
+    });
+    assert.equal(fallbackWakeReport.wakePort, 28898, '未设 DESK_HUB_WAKE_PORT 时向后兼容 WAKE_GUARD_PORT');
   } finally {
     await new Promise(r => wgSrv.close(r));
     await new Promise(r => hubSrv.close(r));

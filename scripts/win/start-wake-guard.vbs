@@ -1,7 +1,8 @@
 Set fso = CreateObject("Scripting.FileSystemObject")
 Set WshShell = CreateObject("WScript.Shell")
 scriptDir = fso.GetParentFolderName(WScript.ScriptFullName)
-WshShell.CurrentDirectory = scriptDir
+rootDir = fso.GetParentFolderName(fso.GetParentFolderName(scriptDir))
+WshShell.CurrentDirectory = rootDir
 
 nodeBin = ""
 pfNode = WshShell.ExpandEnvironmentStrings("%ProgramFiles%") & "\nodejs\node.exe"
@@ -19,4 +20,4 @@ End If
 
 If nodeBin = "" Then WScript.Quit 1
 
-WshShell.Run """" & nodeBin & """ """ & scriptDir & "\wake-guard.js""", 0, False
+WshShell.Run """" & nodeBin & """ """ & rootDir & "\wake-guard.js""", 0, False

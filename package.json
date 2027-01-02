@@ -9,12 +9,12 @@
     "doctor": "node scripts/doctor.js",
     "test": "node --test test/*.test.js",
     "verify-ui": "node scripts/verify-shared-ui.js",
-    "check": "node --check server.js && node --check wake-guard.js && node --check scripts/doctor.js && node --check qr.js && node --check src/security.js && node --check src/doctor-kit.js && node --check src/config-schema.js && node --check src/otp.js && node --check src/weather.js && node --check src/widgets.js && node --check src/platform.js && node --check src/health-bridge.js && node --check public/app.js && node scripts/verify-shared-ui.js",
-    "tray": "wscript.exe start-tray.vbs",
-    "stop": "powershell -NoProfile -ExecutionPolicy Bypass -File stop-desk-hub.ps1",
-    "firewall": "powershell -NoProfile -ExecutionPolicy Bypass -File allow-firewall.ps1",
-    "install-startup": "powershell -NoProfile -ExecutionPolicy Bypass -File install-startup.ps1",
-    "uninstall-startup": "powershell -NoProfile -ExecutionPolicy Bypass -File uninstall-startup.ps1"
+    "check": "node --check server.js && node --check wake-guard.js && node --check scripts/doctor.js && node --check scripts/verify-shared-ui.js && node --check qr.js && node --check src/security.js && node --check src/doctor-kit.js && node --check src/config-schema.js && node --check src/otp.js && node --check src/weather.js && node --check src/widgets.js && node --check src/platform.js && node --check src/health-bridge.js && node --check public/app.js && node scripts/verify-shared-ui.js",
+    "tray": "wscript.exe scripts/win/start-tray.vbs",
+    "stop": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/win/stop-desk-hub.ps1",
+    "firewall": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/win/allow-firewall.ps1",
+    "install-startup": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/win/install-startup.ps1",
+    "uninstall-startup": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/win/uninstall-startup.ps1"
   },
   "engines": {
     "node": ">=18.0.0"

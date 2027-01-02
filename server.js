@@ -485,7 +485,7 @@ async function fetchJsonWithTimeout(url, timeoutMs = 10000) {
   try {
     const r = await fetch(url, {
       signal: c.signal,
-      headers: { 'User-Agent': 'DeskHub/3.8' }
+      headers: { 'User-Agent': `DeskHub/${APP_VERSION}` }
     });
     if (!r.ok) throw new Error('HTTP ' + r.status);
     return await r.json();
@@ -858,7 +858,7 @@ function renderQrConnectPage({ embedToken = '', authRequired = false } = {}) {
   ${tokenBanner}
   <div class="grid">${cards}</div>
   <div class="tip">
-    💡 <b>打不开页面？</b> 请右键以管理员身份运行项目目录中的 <code>allow-firewall.ps1</code>（或把 Windows 当前网络从「公用网络」改为「专用网络」）。<br/>
+    💡 <b>打不开页面？</b> 请右键以管理员身份运行项目目录中的 <code>allow-firewall.bat</code>（或把 Windows 当前网络从「公用网络」改为「专用网络」）。<br/>
     ⚡ <b>零后端交互预览：</b> <a class="url" href="/?demo=1">打开内置演示模式 (?demo=1)</a> &nbsp;|&nbsp; <a class="url" href="/">直接在本机打开主界面</a>
   </div>
 </body></html>`;
@@ -1536,7 +1536,7 @@ function createDeskHubServer() {
       if (appConfig.extensions.miHealth) sampleMiHealth().catch(() => {});
       else state.miHealth = { ...state.miHealth, available: false, disabled: true, syncing: false };
       readDeskMemorySnapshot();
-      broadcastSse('config', { ui: appConfig.ui, extensions: appConfig.extensions });
+      broadcastSse('config', { uiConfig: appConfig.ui, ui: appConfig.ui, extensions: appConfig.extensions });
       return sendJson(res, 200, { ok: true, extensions: appConfig.extensions, msg: '拓展模块状态已更新' });
     }
 
