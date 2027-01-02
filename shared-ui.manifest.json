@@ -3,7 +3,7 @@
   "sourceOfTruth": "desk-core",
   "sharedFiles": {
     "qr.js": "11c723e3b94bee2d7804383ae27818741fc6efb9c5f36b75bff47601e32be476",
-    "public/app.js": "630c962fa98e13da8de8ad95574d384e07be47e5a01b58677ac15ce6255901a3",
+    "public/app.js": "f6b8b1ce1250b0c8eda1234a2fd389d87c63077c3fd9ae6d7f5ca783ee6abfe7",
     "public/style.css": "d7b1ef1e8c42837331b6699ece10a7988b2f74549d696044227eae3c9ab2b857",
     "public/highlight-card.css": "3ddd0dcb5a559ad46041cc4b8066588c6dbf04155a3289d07668f71513b27c2e",
     "src/security.js": "04d32338be0f148eff6f48be9475512b0d7d50aef433ce1f8a00277d1f0b8017",

@@ -968,7 +968,7 @@ function renderQuickCityChips() {
   const defCities = activeLang === 'en' ? ['Tokyo', 'London', 'New York', 'Singapore', 'Shanghai'] : ['北京', '上海', '广州', '深圳', '杭州', '成都'];
   const cities = (uiCfg.quickCities && uiCfg.quickCities.length) ? uiCfg.quickCities : defCities;
   box.innerHTML = `<button class="mini-btn" onclick="setWeatherAuto()">📍 ${escHtml(t('autoLocate'))}</button>`
-    + cities.map(c => `<button class="mini-btn" onclick="quickCity('${escHtml(c)}')">${escHtml(c)}</button>`).join('');
+    + cities.map(c => `<button class="mini-btn" data-city="${escHtml(c)}" onclick="quickCity(this.dataset.city)">${escHtml(c)}</button>`).join('');
 }
 
 function syncCfgSvcBtns() {
@@ -1173,7 +1173,7 @@ function renderCustomActions() {
       grid.innerHTML = `<div style="grid-column:1/-1;font-size:0.75rem;color:var(--muted);padding:0.35rem 0.2rem;">${escHtml(t('macroEmptyHint'))}</div>`;
     } else {
       grid.innerHTML = list.map(a => `
-        <button class="q-btn" onclick="runCustomAction('${escHtml(a.id)}')">
+        <button class="q-btn" data-action-id="${escHtml(a.id)}" onclick="runCustomAction(this.dataset.actionId)">
           <span class="qt">${escHtml(a.icon || '⚡')} ${escHtml(a.label)}</span>
           <span class="qs">${escHtml(a.sub || a.type.toUpperCase())}</span>
         </button>
@@ -1188,8 +1188,8 @@ function renderCustomActions() {
           <div class="macro-row-name">${escHtml(a.icon || '⚡')} ${escHtml(a.label)} <span style="opacity:.6;font-weight:500;">[${escHtml(a.type)}]</span></div>
           <div class="macro-row-target">${escHtml(a.target)}</div>
         </div>
-        <button class="mini-btn" onclick="runCustomAction('${escHtml(a.id)}')">▶</button>
-        <button class="mini-btn" onclick="removeCustomAction('${escHtml(a.id)}')">✕</button>
+        <button class="mini-btn" data-action-id="${escHtml(a.id)}" onclick="runCustomAction(this.dataset.actionId)">▶</button>
+        <button class="mini-btn" data-action-id="${escHtml(a.id)}" onclick="removeCustomAction(this.dataset.actionId)">✕</button>
       </div>
     `).join('') : `<div class="setting-desc">${escHtml(t('macroEmptyHint'))}</div>`;
   }
@@ -1265,7 +1265,7 @@ function renderCustomWidgets(valuesOverride) {
           <div class="macro-row-name">${escHtml(w.icon || '📊')} ${escHtml(w.label)} ${w.unit ? `<span style="opacity:.65;">(${escHtml(w.unit)})</span>` : ''}</div>
           <div class="macro-row-target">${escHtml(w.jsonPath ? (w.jsonPath + ' ← ') : '')}${escHtml(w.url)}</div>
         </div>
-        <button class="mini-btn" type="button" onclick="removeCustomWidget('${escHtml(w.id)}')">✕</button>
+        <button class="mini-btn" type="button" data-widget-id="${escHtml(w.id)}" onclick="removeCustomWidget(this.dataset.widgetId)">✕</button>
       </div>
     `).join('') : `<div class="setting-desc">${escHtml(t('widgetEmptyHint'))}</div>`;
   }
@@ -2289,7 +2289,7 @@ function renderStatusPayload(d) {
       $('detGpuName').textContent = g.name;
       $('detGpuVal').textContent = g.utilPercent != null ? `${t('loadLabel')} ${g.utilPercent}%` : (g.vendor || 'GPU');
       setBarProgress('detGpuBar', pct);
-      $('detGpuMeta').innerHTML = `<span>${g.vendor || 'GPU'}</span><span>${g.memTotalGB ? `${t('vramLabel')} ${g.memTotalGB} GB` : t('gpuNoSensor')}</span>`;
+      $('detGpuMeta').innerHTML = `<span>${escHtml(g.vendor || 'GPU')}</span><span>${g.memTotalGB ? `${escHtml(t('vramLabel'))} ${escHtml(g.memTotalGB)} GB` : escHtml(t('gpuNoSensor'))}</span>`;
     }
   } else {
     // 无独立 GPU 信息时自动复用第 2 格展示实时网络速率，避免出现空死卡片
@@ -2330,8 +2330,8 @@ function renderStatusPayload(d) {
       const dkPct = Math.min(100, Math.max(0, Number(dk.percent) || 0));
       return `<div>
         <div style="display:flex;justify-content:space-between;margin-bottom:0.1875rem;">
-          <strong>${dk.drive}</strong>
-          <span>${t('freeOf')} ${dk.freeGB} GB / ${t('totalOf')} ${dk.totalGB} GB (${dk.percent}%)</span>
+          <strong>${escHtml(dk.drive)}</strong>
+          <span>${escHtml(t('freeOf'))} ${escHtml(dk.freeGB)} GB / ${escHtml(t('totalOf'))} ${escHtml(dk.totalGB)} GB (${escHtml(dk.percent)}%)</span>
         </div>
         <div class="bar-track"><div class="bar-fill ${cls}" style="transform:scaleX(${(dkPct / 100).toFixed(4)});opacity:${dkPct > 0.15 ? 1 : 0}"></div></div>
       </div>`;
@@ -2556,7 +2556,7 @@ function renderNotifyListFromCache() {
     return;
   }
   $('notifyList').innerHTML = cachedNotifies.map((n) => {
-    const otpHtml = n.otp ? `<button class="otp-btn" onclick="copyCodeToPc('${escHtml(n.otp)}', event)">${escHtml(t('copyOtpPrefix'))}${escHtml(n.otp)}</button>` : '';
+    const otpHtml = n.otp ? `<button class="otp-btn" data-otp="${escHtml(n.otp)}" onclick="copyCodeToPc(this.dataset.otp, event)">${escHtml(t('copyOtpPrefix'))}${escHtml(n.otp)}</button>` : '';
     const isHl = isHighlightNotif(n);
     const isNewHl = isHl && !hlFirstRender && !hlSeenIds.has(n.id);
     const inner = `<div class="n-top">
@@ -2607,7 +2607,7 @@ async function clearNotifications() {
 }
 
 function showNotifyBanner(n) {
-  const otpHtml = n.otp ? `<button class="otp-btn" onclick="copyCodeToPc('${escHtml(n.otp)}', event)">${escHtml(t('copyOtpPrefix'))}${escHtml(n.otp)}</button>` : '';
+  const otpHtml = n.otp ? `<button class="otp-btn" data-otp="${escHtml(n.otp)}" onclick="copyCodeToPc(this.dataset.otp, event)">${escHtml(t('copyOtpPrefix'))}${escHtml(n.otp)}</button>` : '';
   const bannerHl = isHighlightNotif(n);
   const bannerInner = `
     <div class="n-top">

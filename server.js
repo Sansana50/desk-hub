@@ -817,6 +817,15 @@ function getNetworkUrls({ embedToken = '' } = {}) {
   });
 }
 
+function escapeHtml(raw) {
+  return String(raw == null ? '' : raw)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 function renderQrConnectPage({ embedToken = '', authRequired = false } = {}) {
   const tok = String(embedToken || '').trim();
   const urls = getNetworkUrls({ embedToken: tok });
@@ -825,14 +834,19 @@ function renderQrConnectPage({ embedToken = '', authRequired = false } = {}) {
     : (authRequired
       ? `<div class="tip" style="border-color:rgba(245,158,11,.35);color:#fde68a">🔒 <b>已启用口令保护</b>：为防止局域网未授权获取口令，请在本机打开 <code>http://127.0.0.1:${PORT}/qr</code> 扫码自动配对，或在平板设置中手动填写 <code>DESK_HUB_TOKEN</code>。</div>`
       : '');
-  const cards = urls.length ? urls.map(u => `
+  const cards = urls.length ? urls.map(u => {
+    const safeType = u.type === 'tailscale' ? 'tailscale' : 'lan';
+    const safeIface = escapeHtml(u.iface);
+    const safeUrl = escapeHtml(u.url);
+    return `
     <div class="card">
-      <div class="badge ${u.type}">${u.type === 'tailscale' ? 'Tailscale 异地/内网' : '局域网 Wi-Fi / LAN'}</div>
+      <div class="badge ${safeType}">${safeType === 'tailscale' ? 'Tailscale 异地/内网' : '局域网 Wi-Fi / LAN'}</div>
       <div class="qr">${u.qrSvg}</div>
-      <div class="iface">${u.iface}</div>
-      <a class="url" href="${u.url}" target="_blank">${u.url}</a>
+      <div class="iface">${safeIface}</div>
+      <a class="url" href="${safeUrl}" target="_blank" rel="noopener noreferrer">${safeUrl}</a>
     </div>
-  `).join('') : `<div class="empty">未检测到可用局域网 IPv4 地址，请检查网络连接。<br/>本机访问：<a class="url" href="http://127.0.0.1:${PORT}/">http://127.0.0.1:${PORT}/</a></div>`;
+  `;
+  }).join('') : `<div class="empty">未检测到可用局域网 IPv4 地址，请检查网络连接。<br/>本机访问：<a class="url" href="http://127.0.0.1:${PORT}/">http://127.0.0.1:${PORT}/</a></div>`;
   return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>
 <title>Desk Hub · 平板扫码连接 / QR Connect</title>
 <style>
