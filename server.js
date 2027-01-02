@@ -1539,14 +1539,13 @@ function createDeskHubServer() {
       return sendJson(res, 200, { ok: true, msg: '通知列表已清空' });
     }
 
-    if (urlPath === '/api/notify' && (req.method === 'POST' || req.method === 'GET')) {
-      let payload = {};
-      if (req.method === 'POST') {
-        payload = await readBody(req, res, { tooLargeMsg: '通知内容超出上限' });
-        if (!payload) return;
-      } else {
-        for (const [k, v] of parsedUrl.searchParams.entries()) payload[k] = v;
-      }
+    if (urlPath === '/api/notify' && req.method === 'GET') {
+      res.setHeader('Allow', 'POST');
+      return sendJson(res, 405, { ok: false, msg: '已禁用 GET /api/notify 写副作用，请使用 POST /api/notify 发送 JSON' });
+    }
+    if (urlPath === '/api/notify' && req.method === 'POST') {
+      const payload = await readBody(req, res, { tooLargeMsg: '通知内容超出上限' });
+      if (!payload) return;
       const item = addCustomNotification(payload);
       return sendJson(res, 200, { ok: true, item });
     }

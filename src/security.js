@@ -85,7 +85,7 @@ function writeAuthTokenFileSync(tokenFilePath, tokenValue) {
     fs.mkdirSync(dir, { recursive: true });
   }
   const content = String(tokenValue || '').trim() + '\n';
-  const tmpFile = `${tokenFilePath}.${process.pid}.${Date.now().toString(36)}.tmp`;
+  const tmpFile = `${tokenFilePath}.${process.pid}.${Date.now().toString(36)}.${crypto.randomBytes(6).toString('hex')}.tmp`;
   try {
     fs.writeFileSync(tmpFile, content, { encoding: 'utf8', mode: 0o600 });
     try { fs.chmodSync(tmpFile, 0o600); } catch (_) {}
@@ -390,11 +390,17 @@ function isRequestAuthorized(req, parsedUrl, expectedToken, options = {}) {
   const token = String(expectedToken || '').trim();
   if (!token) return !!(options && options.allowUnauthenticated === true);
   const headers = (req && req.headers) || {};
-  const sensorHdr = (options && options.acceptSensorHeader) ? headers['x-desksensor-token'] : '';
-  const rawHeader = String(sensorHdr || headers['x-deskhub-token'] || headers['x-deskcore-token'] || headers['authorization'] || '')
-    .replace(/^Bearer\s+/i, '')
-    .trim();
-  if (rawHeader && timingSafeTokenMatch(rawHeader, token)) return true;
+  const candidates = [];
+  if (options && options.acceptSensorHeader && headers['x-desksensor-token']) {
+    candidates.push(headers['x-desksensor-token']);
+  }
+  if (headers['x-deskhub-token']) candidates.push(headers['x-deskhub-token']);
+  if (headers['x-deskcore-token']) candidates.push(headers['x-deskcore-token']);
+  if (headers['authorization']) candidates.push(headers['authorization']);
+  for (const raw of candidates) {
+    const cleaned = String(raw || '').replace(/^Bearer\s+/i, '').trim();
+    if (cleaned && timingSafeTokenMatch(cleaned, token)) return true;
+  }
   if (options && options.allowQueryToken === true) {
     const queryTok = parsedUrl && parsedUrl.searchParams ? String(parsedUrl.searchParams.get('token') || '').trim() : '';
     if (queryTok && timingSafeTokenMatch(queryTok, token)) return true;
@@ -618,10 +624,11 @@ function isPrivateOrCgnatIp(rawHost) {
 /**
  * 校验外部 Webhook / Widget URL：
  * - 阻断非 HTTP(S) 协议、云元数据 (169.254/16, fe80::/10, AWS IPv6 IMDS, IPv6-mapped)；
- * - 默认禁回环 (allowLocalhost=false)，按调用方显式授权私网 (allowPrivateLan)；
+ * - 与 src/outbound-fetch.js 保持严格一致：默认禁回环 (allowLocalhost=false) 且默认禁私网 (allowPrivateLan=false)，
+ *   需由调用方按场景显式授权私网；
  * - 基于本机真实网卡集合 (os.networkInterfaces) 拦截指向自身端口 (selfPort) 的全路径自递归。
  */
-function validateExternalHttpUrl(rawUrl, { selfPort = 0, allowLocalhost = false, allowPrivateLan = true } = {}) {
+function validateExternalHttpUrl(rawUrl, { selfPort = 0, allowLocalhost = false, allowPrivateLan = false } = {}) {
   const s = String(rawUrl || '').trim();
   if (!s || s.length > 1024 || /[\r\n\0]/.test(s)) {
     return { ok: false, msg: 'URL 格式无效' };
@@ -705,7 +712,7 @@ function writeJsonAtomicSync(filePath, data) {
     fs.mkdirSync(dir, { recursive: true });
   }
   const json = JSON.stringify(data, null, 2);
-  const tmpFile = `${filePath}.${process.pid}.${Date.now().toString(36)}.tmp`;
+  const tmpFile = `${filePath}.${process.pid}.${Date.now().toString(36)}.${crypto.randomBytes(6).toString('hex')}.tmp`;
   try {
     fs.writeFileSync(tmpFile, json, 'utf8');
     try {
@@ -780,13 +787,7 @@ function readJsonBodyResult(req, maxBytes = 64 * 1024, timeoutMs = 10000) {
           : { body: String(parsed) };
         return done({ ok: true, body, error: null });
       } catch (_) {
-        const params = new URLSearchParams(raw);
-        if (params.has('title') || params.has('content') || params.has('msg') || params.has('body') || params.has('text') || params.has('source')) {
-          const obj = {};
-          for (const [k, v] of params.entries()) obj[k] = v;
-          return done({ ok: true, body: obj, error: null });
-        }
-        return done({ ok: true, body: { body: raw.slice(0, 2000) }, error: null });
+        return done({ ok: false, body: {}, error: 'invalid_json' });
       }
     }
 
@@ -831,26 +832,41 @@ async function readBodyOrReject(req, res, {
   tooLargeMsg = '请求体过大',
   timeoutMsg = '请求体读取超时',
   abortedMsg = '请求连接已中断或读取失败',
+  invalidJsonMsg = '请求体必须为合法 JSON',
+  unsupportedMediaMsg = '仅支持 application/json 请求体',
   sendJson
 } = {}) {
+  const emit = typeof sendJson === 'function'
+    ? sendJson
+    : (resp, code, obj) => {
+        const buf = Buffer.from(JSON.stringify(obj), 'utf8');
+        resp.writeHead(code, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'Content-Length': buf.length
+        });
+        resp.end(buf);
+      };
+  // 拦截浏览器表单/纯文本简单请求（防旧版浏览器绕过预检 CSRF）
+  const ctHeader = String((req && req.headers && req.headers['content-type']) || '').trim().toLowerCase();
+  if (ctHeader) {
+    const mediaType = ctHeader.split(';')[0].trim();
+    if (mediaType && mediaType !== 'application/json' && !mediaType.endsWith('+json')) {
+      if (res && !res.writableEnded && !res.destroyed) {
+        emit(res, 415, { ok: false, msg: unsupportedMediaMsg });
+      }
+      return null;
+    }
+  }
   const r = await readJsonBodyResult(req, maxBytes, timeoutMs);
   if (r.ok) return r.body;
   if (res && !res.writableEnded && !res.destroyed) {
-    const emit = typeof sendJson === 'function'
-      ? sendJson
-      : (resp, code, obj) => {
-          const buf = Buffer.from(JSON.stringify(obj), 'utf8');
-          resp.writeHead(code, {
-            'Content-Type': 'application/json; charset=utf-8',
-            'Cache-Control': 'no-store',
-            'Content-Length': buf.length
-          });
-          resp.end(buf);
-        };
     if (r.error === 'too_large') {
       emit(res, 413, { ok: false, msg: tooLargeMsg });
     } else if (r.error === 'timeout') {
       emit(res, 408, { ok: false, msg: timeoutMsg });
+    } else if (r.error === 'invalid_json') {
+      emit(res, 400, { ok: false, msg: invalidJsonMsg });
     } else {
       emit(res, 400, { ok: false, aborted: r.error === 'aborted', msg: abortedMsg });
     }

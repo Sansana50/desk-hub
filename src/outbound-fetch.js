@@ -351,7 +351,7 @@ async function pinnedFetch(rawUrl, options = {}) {
 
     const reqOpts = {
       protocol: parsed.protocol,
-      hostname: parsed.hostname,
+      hostname: pin.host,
       port: pin.port,
       path: (parsed.pathname || '/') + (parsed.search || ''),
       method: String(method || 'GET').toUpperCase(),

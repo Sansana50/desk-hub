@@ -59,7 +59,7 @@ function defaultHttpProbe(urlStr, { timeoutMs = 2000, headers = {} } = {}) {
       resolve(val);
     };
     const req = mod.request({
-      hostname: parsed.hostname,
+      hostname: String(parsed.hostname || '').replace(/^\[|\]$/g, ''),
       port: parsed.port || (parsed.protocol === 'https:' ? 443 : 80),
       path: `${parsed.pathname}${parsed.search}`,
       method: 'GET',

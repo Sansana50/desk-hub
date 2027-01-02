@@ -324,7 +324,8 @@ test('SSRF 与递归风暴防护：拦截元数据地址、非法协议与本机
   assert.equal(validateExternalHttpUrl('http://127.0.0.1:8899/api/custom-action', { selfPort: 8899, allowLocalhost: true }).ok, false);
   assert.equal(validateExternalHttpUrl('http://127.0.0.1:8123/api/webhook/lamp', { selfPort: 8899 }).ok, false, '默认 allowLocalhost=false 必须阻断回环地址');
   assert.equal(validateExternalHttpUrl('http://127.0.0.1:8123/api/webhook/lamp', { selfPort: 8899, allowLocalhost: true }).ok, true);
-  assert.equal(validateExternalHttpUrl('http://192.168.1.50:8123/api/webhook/lamp', { selfPort: 8899, allowPrivateLan: false }).ok, false);
+  assert.equal(validateExternalHttpUrl('http://192.168.1.50:8123/api/webhook/lamp', { selfPort: 8899 }).ok, false, '默认 allowPrivateLan=false 必须阻断私有局域网地址');
+  assert.equal(validateExternalHttpUrl('http://192.168.1.50:8123/api/webhook/lamp', { selfPort: 8899, allowPrivateLan: true }).ok, true);
 });
 
 test('快捷宏 app 路径安全校验与远程无口令写入守卫', () => {

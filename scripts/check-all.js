@@ -18,6 +18,8 @@ const FORBIDDEN_TRACKED_PATTERNS = [
   /(^|\/)auth-token$/i,
   /(^|\/)sensor-token$/i,
   /\.local\.txt$/i,
+  /\.secrets/i,
+  /-secrets\./i,
   /\.pem$/i,
   /\.key$/i
 ];
