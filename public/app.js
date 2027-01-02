@@ -530,8 +530,18 @@ function resolveLang(pref) {
   const nav = String(navigator.language || 'zh').toLowerCase();
   return nav.startsWith('zh') ? 'zh' : 'en';
 }
+function isCoreShellDom() {
+  return typeof document !== 'undefined' && !!$('modalCore');
+}
 function t(key) {
-  return (I18N[activeLang] && I18N[activeLang][key]) || I18N.zh[key] || key;
+  let raw = (I18N[activeLang] && I18N[activeLang][key]) || I18N.zh[key] || key;
+  if (typeof raw === 'string' && isCoreShellDom()) {
+    raw = raw
+      .replace(/Desk Hub/g, 'Desk Core')
+      .replace(/DESK_HUB_TOKEN/g, 'DESK_CORE_TOKEN')
+      .replace(/allow-firewall\.ps1/g, '8890 端口 / DESK_CORE_PUBLIC_HOST');
+  }
+  return raw;
 }
 function applyI18nDOM() {
   document.documentElement.lang = activeLang === 'en' ? 'en' : 'zh-CN';
@@ -1203,6 +1213,9 @@ function addCustomActionFromForm() {
   const type = ($('mType').value || 'webhook');
   const target = ($('mTarget').value || '').trim().slice(0, 320);
   if (!label || !target) return showToast(activeLang === 'en' ? 'Enter name and target' : '请填写按钮名称与目标地址/指令');
+  if ((type === 'url' || type === 'pc-url' || type === 'webhook') && !/^https?:\/\//i.test(target)) {
+    return showToast(activeLang === 'en' ? 'URL must start with http:// or https://' : '网址或 Webhook 必须以 http:// 或 https:// 开头');
+  }
   const subMap = { webhook: 'Webhook', key: '快捷指令', app: '启动应用', url: '打开网页', 'pc-url': '主机网页' };
   list.push({ id: 'm-' + Date.now().toString(36), icon, label, sub: subMap[type] || type, type, target, method: 'POST', body: '' });
   uiCfg.customActions = list;
@@ -2657,13 +2670,6 @@ async function doAction(action) {
 let lockArm = 0;
 function confirmLock() {
   if (Date.now() - lastWakeTs < 400) return;
-  if (!uiCfg.customWidgets || !uiCfg.customWidgets.length) {
-    uiCfg.customWidgets = [
-      { id: 'demo-w1', icon: '⭐', label: 'Desk Hub Stars', url: 'https://api.github.com/repos/Sansana50/desk-hub', jsonPath: 'stargazers_count', unit: '★', demoValue: '128' },
-      { id: 'demo-w2', icon: '🌿', label: activeLang === 'en' ? 'Room CO₂' : '书房 CO₂', url: 'http://sensor.local/api/co2', jsonPath: 'ppm', unit: 'ppm', demoValue: '462' }
-    ];
-    renderCustomWidgets();
-  }
   const now = Date.now();
   if (now - lockArm < 3000) {
     lockArm = 0;

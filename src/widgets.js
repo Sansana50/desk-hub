@@ -102,9 +102,12 @@ function createWidgetFetcher({
         const r = await fetchFn(urlCheck.url, {
           method: 'GET',
           signal: c.signal,
+          redirect: 'error',
           headers: { 'Accept': 'application/json, text/plain;q=0.8', 'User-Agent': 'DeskHub-Widget/3.8' }
         });
         if (!r.ok) throw new Error('HTTP ' + r.status);
+        const contentLen = parseInt((r.headers && r.headers.get && r.headers.get('content-length')) || '0', 10);
+        if (Number.isFinite(contentLen) && contentLen > maxResponseBytes) throw new Error('响应体积过大');
         const text = await r.text();
         if (text.length > maxResponseBytes) throw new Error('响应体积过大');
         let val = null;

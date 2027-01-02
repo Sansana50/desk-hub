@@ -1017,7 +1017,7 @@ async function executeCustomAction(actionId) {
     const c = new AbortController();
     const timer = setTimeout(() => c.abort(), 6000);
     try {
-      const opts = { method: act.method === 'GET' ? 'GET' : 'POST', signal: c.signal, headers: {} };
+      const opts = { method: act.method === 'GET' ? 'GET' : 'POST', signal: c.signal, redirect: 'error', headers: {} };
       if (opts.method === 'POST' && act.body) {
         opts.body = act.body;
         opts.headers['Content-Type'] = act.body.trim().startsWith('{') ? 'application/json' : 'text/plain; charset=utf-8';

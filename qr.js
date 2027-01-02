@@ -362,4 +362,4 @@ function toTerminalString(text, quiet = 2) {
   return lines.join('\n');
 }
 
-module.exports = { generateMatrix, toSvg, toTerminalString };
+module.exports = { generateMatrix, toSvg, toTerminalString, toTerminal: toTerminalString };

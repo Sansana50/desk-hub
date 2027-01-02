@@ -351,6 +351,8 @@ function isSafeLoopbackOrigin(rawOrigin) {
 function isSafeLoopbackBypass(req, remoteIp) {
   if (!isLoopbackIP(remoteIp)) return false;
   const headers = (req && req.headers) || {};
+  // 若携带代理转发头，说明请求来自反向代理后的外部客户端，严禁享受本机回环豁免
+  if (headers['x-forwarded-for'] || headers.forwarded) return false;
   if (!isLoopbackHostHeader(headers.host)) return false;
   const secFetchSite = String(headers['sec-fetch-site'] || '').trim().toLowerCase();
   if (secFetchSite === 'cross-site') return false;
@@ -494,7 +496,38 @@ function buildPairingUrl(baseUrl, token) {
 }
 
 /**
- * 校验外部 Webhook / Widget URL，阻断非 HTTP(S) 协议、云元数据地址 (169.254.x.x) 与本服务自身端口递归调用
+ * 归一化 URL hostname：去掉 IPv6 方括号与域名末尾点号，并将 IPv4-mapped IPv6（点分或 WHATWG 十六进制）还原为标准 IPv4
+ */
+function normalizeUrlHostname(rawHost) {
+  let h = String(rawHost || '').trim().toLowerCase();
+  if (h.startsWith('[') && h.endsWith(']')) h = h.slice(1, -1);
+  h = h.replace(/\.+$/, '');
+  const dotted = h.match(/^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/);
+  if (dotted) return dotted[1];
+  const hex = h.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+  if (hex) {
+    const hi = parseInt(hex[1], 16);
+    const lo = parseInt(hex[2], 16);
+    return `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
+  }
+  return h;
+}
+
+/**
+ * 判断归一化后的主机名/IP 是否属于云厂商元数据 (IMDS)、未指定地址或 IPv6 链路本地地址 (fe80::/10)
+ */
+function isBlockedMetadataOrLinkLocalHost(rawHost) {
+  const host = normalizeUrlHostname(rawHost);
+  if (!host || host === '0.0.0.0' || host === '::') return true;
+  const aliyunMeta = [100, 100, 100, 200].join('.');
+  if (host === 'metadata.google.internal' || host === 'metadata' || host === aliyunMeta) return true;
+  if (host.startsWith('169.254.')) return true;
+  if (/^fe[89ab][0-9a-f]:/i.test(host)) return true;
+  return false;
+}
+
+/**
+ * 校验外部 Webhook / Widget URL，阻断非 HTTP(S) 协议、云元数据地址 (169.254/16, fe80::/10, IPv6-mapped) 与本服务自身端口递归调用
  */
 function validateExternalHttpUrl(rawUrl, { selfPort = 0, allowLocalhost = true } = {}) {
   const s = String(rawUrl || '').trim();
@@ -510,19 +543,14 @@ function validateExternalHttpUrl(rawUrl, { selfPort = 0, allowLocalhost = true }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     return { ok: false, msg: '仅支持 http/https 协议' };
   }
-  const host = (parsed.hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  const host = normalizeUrlHostname(parsed.hostname);
   if (!host || host === '0.0.0.0' || host === '::') {
     return { ok: false, msg: '禁止访问未指定目标地址' };
   }
-  // 阻断云厂商 IMDS 元数据地址（AWS/Azure/GCP 169.254.0.0/16 与阿里云 IMDS）
-  const octets = host.split('.');
-  const isCloudImds = host.startsWith('169.254.')
-    || host === 'metadata.google.internal'
-    || (octets.length === 4 && octets[0] === '100' && octets[1] === '100' && octets[2] === '100' && octets[3] === '200');
-  if (isCloudImds) {
-    return { ok: false, msg: '安全限制：已阻止访问保留元数据地址' };
+  if (isBlockedMetadataOrLinkLocalHost(host)) {
+    return { ok: false, msg: '安全限制：已阻止访问保留元数据或链路本地地址' };
   }
-  const isLocal = host === '127.0.0.1' || host === '::1' || host === 'localhost';
+  const isLocal = host === '127.0.0.1' || host === '::1' || host === 'localhost' || host.startsWith('127.');
   if (isLocal && !allowLocalhost) {
     return { ok: false, msg: '安全限制：禁止访问本机回环地址' };
   }
@@ -766,6 +794,8 @@ module.exports = {
   createRateLimiter,
   createConcurrencyLimiter,
   buildPairingUrl,
+  normalizeUrlHostname,
+  isBlockedMetadataOrLinkLocalHost,
   validateExternalHttpUrl,
   isSafeAppTarget,
   guardCustomActionsWrite,
